@@ -35,11 +35,28 @@ pub enum TokenError {
 
     #[error("Allowance invariant violation: negative allowance for ({from}, {spender}): {amount}")]
     NegativeAllowance { from: String, spender: String, amount: i128 },
+
+    #[error("Allowance expiration {expiration} exceeds maximum permitted ledger horizon {max_allowed}")]
+    AllowanceExpirationExceeded { expiration: u32, max_allowed: u32 },
 }
 
 pub struct TokenRunner;
 
 impl TokenRunner {
+    pub fn validate_allowance_ttl(
+        expiration: u32,
+        current_ledger: u32,
+        max_duration_ledgers: u32,
+    ) -> Result<(), TokenError> {
+        let max_allowed = current_ledger.saturating_add(max_duration_ledgers);
+        if expiration > max_allowed {
+            return Err(TokenError::AllowanceExpirationExceeded {
+                expiration,
+                max_allowed,
+            });
+        }
+        Ok(())
+    }
     pub fn transfer(
         state: &mut MockTokenState,
         from: &str,
