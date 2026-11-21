@@ -216,3 +216,23 @@ fn test_sample_metadata_and_events_fixture_deserialization() {
     let events: serde_json::Value = serde_json::from_str(&events_raw).expect("parse events");
     assert_eq!(events.as_array().expect("array").len(), 2);
 }
+
+#[test]
+fn test_allowance_ttl_boundary_validation() {
+    let current_ledger = 100_000;
+    let max_duration = 50_000;
+
+    // Within threshold -> Ok
+    let ok = TokenRunner::validate_allowance_ttl(140_000, current_ledger, max_duration);
+    assert!(ok.is_ok());
+
+    // Exceeds threshold -> Err(AllowanceExpirationExceeded)
+    let err = TokenRunner::validate_allowance_ttl(160_000, current_ledger, max_duration);
+    assert!(matches!(
+        err,
+        Err(TokenError::AllowanceExpirationExceeded {
+            expiration: 160_000,
+            max_allowed: 150_000
+        })
+    ));
+}
