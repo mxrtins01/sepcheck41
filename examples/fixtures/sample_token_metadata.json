@@ -1,0 +1,7 @@
+{
+  "name": "Soroban Liquidity Token",
+  "symbol": "SLTK",
+  "decimals": 7,
+  "initial_supply": "10000000000000",
+  "admin": "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7"
+}

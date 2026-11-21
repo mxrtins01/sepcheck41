@@ -1,0 +1,16 @@
+[
+  {
+    "event_type": "transfer",
+    "from": "ALICE",
+    "to": "BOB",
+    "amount": 250000,
+    "ledger": 1050200
+  },
+  {
+    "event_type": "approve",
+    "from": "ALICE",
+    "spender": "CHARLIE",
+    "amount": 500000,
+    "live_until_ledger": 1100000
+  }
+]
