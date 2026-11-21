@@ -1,4 +1,4 @@
-use sepcheck41::{MockTokenState, TokenError, TokenRunner};
+use sepcheck41::{MockTokenState, TokenError, TokenRunner, TokenScorecard};
 
 #[test]
 fn test_direct_transfer_and_balance_conservation() {
@@ -235,4 +235,17 @@ fn test_allowance_ttl_boundary_validation() {
             max_allowed: 150_000
         })
     ));
+}
+
+#[test]
+fn test_token_scorecard_csv_export() {
+    let scorecard = TokenScorecard::new("USDC", 10, 10, 0);
+    let csv = scorecard.to_csv();
+    assert!(csv.starts_with("symbol,total,passed,failed,conformance_rate_pct\n"));
+    assert!(csv.contains("USDC,10,10,0,100.00"));
+
+    let guide = std::path::Path::new("docs/CLI_GUIDE.md");
+    assert!(guide.exists());
+    let guide_content = std::fs::read_to_string(guide).expect("read guide");
+    assert!(guide_content.contains("SEP-0041 Token Interface Conformance Guide"));
 }
