@@ -200,3 +200,19 @@ fn test_mutant_token_supply_corruption_is_detected() {
         }
     ));
 }
+
+#[test]
+fn test_sample_metadata_and_events_fixture_deserialization() {
+    let meta_path = std::path::Path::new("examples/fixtures/sample_token_metadata.json");
+    assert!(meta_path.exists());
+    let meta_raw = std::fs::read_to_string(meta_path).expect("read metadata json");
+    let meta: serde_json::Value = serde_json::from_str(&meta_raw).expect("parse metadata");
+    assert_eq!(meta["symbol"], "SLTK");
+    assert_eq!(meta["decimals"], 7);
+
+    let event_path = std::path::Path::new("examples/fixtures/sample_event_logs.json");
+    assert!(event_path.exists());
+    let events_raw = std::fs::read_to_string(event_path).expect("read event json");
+    let events: serde_json::Value = serde_json::from_str(&events_raw).expect("parse events");
+    assert_eq!(events.as_array().expect("array").len(), 2);
+}
