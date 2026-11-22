@@ -14,6 +14,16 @@ impl TokenMetadata {
         let frac = (raw_amount % factor).abs();
         format!("{}.{:0width$}", whole, frac, width = self.decimal as usize)
     }
+
+    pub fn validate_symbol_format(symbol: &str) -> Result<(), &'static str> {
+        if symbol.is_empty() || symbol.len() > 12 {
+            return Err("Symbol length must be between 1 and 12 characters");
+        }
+        if !symbol.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err("Symbol must contain only ASCII alphanumeric or underscore characters");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
