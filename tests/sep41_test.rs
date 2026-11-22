@@ -274,3 +274,16 @@ fn test_scorecard_badge_markdown() {
     let fail_badge = fail_scorecard.to_badge_markdown();
     assert!(fail_badge.contains("failing-red"));
 }
+
+#[test]
+fn test_symbol_format_validation() {
+    use sepcheck41::TokenMetadata;
+
+    assert!(TokenMetadata::validate_symbol_format("USDC").is_ok());
+    assert!(TokenMetadata::validate_symbol_format("XLM").is_ok());
+    assert!(TokenMetadata::validate_symbol_format("POOL_SHARE").is_ok());
+
+    assert!(TokenMetadata::validate_symbol_format("").is_err());
+    assert!(TokenMetadata::validate_symbol_format("TOOLONGSYMBOL123").is_err());
+    assert!(TokenMetadata::validate_symbol_format("BAD-SYM$").is_err());
+}
