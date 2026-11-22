@@ -263,3 +263,14 @@ fn test_zero_amount_transfer_invariants() {
     assert_eq!(state.balances.get("BOB").copied().unwrap_or(0), 0);
     assert!(TokenRunner::verify_zero_transfer_conservation(500, 500));
 }
+
+#[test]
+fn test_scorecard_badge_markdown() {
+    let pass_scorecard = TokenScorecard::new("USDC", 10, 10, 0);
+    let pass_badge = pass_scorecard.to_badge_markdown();
+    assert!(pass_badge.contains("passing-brightgreen"));
+
+    let fail_scorecard = TokenScorecard::new("USDC", 10, 8, 2);
+    let fail_badge = fail_scorecard.to_badge_markdown();
+    assert!(fail_badge.contains("failing-red"));
+}
