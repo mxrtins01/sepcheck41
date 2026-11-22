@@ -249,3 +249,17 @@ fn test_token_scorecard_csv_export() {
     let guide_content = std::fs::read_to_string(guide).expect("read guide");
     assert!(guide_content.contains("SEP-0041 Token Interface Conformance Guide"));
 }
+
+#[test]
+fn test_zero_amount_transfer_invariants() {
+    let mut state = MockTokenState::new("Native", "NTK", 7);
+    state.mint("ALICE", 500);
+
+    // Transfer 0 tokens
+    TokenRunner::transfer(&mut state, "ALICE", "BOB", 0, true)
+        .expect("Zero amount transfer must succeed");
+
+    assert_eq!(*state.balances.get("ALICE").unwrap(), 500);
+    assert_eq!(state.balances.get("BOB").copied().unwrap_or(0), 0);
+    assert!(TokenRunner::verify_zero_transfer_conservation(500, 500));
+}
