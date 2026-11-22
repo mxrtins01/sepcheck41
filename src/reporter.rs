@@ -24,4 +24,13 @@ impl TokenScorecard {
             self.token_symbol, self.total_tests, self.passed_tests, self.failed_tests, self.conformance_rate_pct
         )
     }
+
+    pub fn to_badge_markdown(&self) -> String {
+        let status = if self.failed_tests == 0 { "passing" } else { "failing" };
+        let color = if self.failed_tests == 0 { "brightgreen" } else { "red" };
+        format!(
+            "[![SEP-41 Conformance](https://img.shields.io/badge/SEP--41-{}-{})](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md)",
+            status, color
+        )
+    }
 }
