@@ -57,6 +57,10 @@ impl TokenRunner {
         }
         Ok(())
     }
+
+    pub fn verify_zero_transfer_conservation(initial_balance: i128, final_balance: i128) -> bool {
+        initial_balance == final_balance
+    }
     pub fn transfer(
         state: &mut MockTokenState,
         from: &str,
