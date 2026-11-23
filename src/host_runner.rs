@@ -1,0 +1,135 @@
+use serde::{Deserialize, Serialize};
+use soroban_sdk::{
+    testutils::{Address as _, Events, Ledger},
+    token::{Client as TokenClient, StellarAssetClient},
+    Address, Env,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCheckOutcome {
+    pub requirement_id: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostConformanceReport {
+    pub target_name: String,
+    pub checks: Vec<HostCheckOutcome>,
+    pub emitted_host_events: usize,
+}
+
+impl HostConformanceReport {
+    pub fn all_passed(&self) -> bool {
+        !self.checks.is_empty() && self.checks.iter().all(|c| c.passed)
+    }
+}
+
+/// Real Soroban host behavioral conformance runner for SEP-41 tokens.
+/// Executes live contract invocations inside `soroban_sdk::Env` and inspects
+/// actual host state mutations, allowance expiry, and emitted events.
+pub struct SorobanHostRunner;
+
+impl SorobanHostRunner {
+    /// Run core SEP-41 behavioral conformance suite against a real deployed token contract address.
+    pub fn run_behavioral_suite(
+        env: &Env,
+        target_name: &str,
+        token_id: &Address,
+        alice: &Address,
+        bob: &Address,
+        spender: &Address,
+    ) -> HostConformanceReport {
+        let client = TokenClient::new(env, token_id);
+        let mut checks = Vec::new();
+        let mut emitted_host_events: usize = 0;
+
+        // SEP41-01: Direct transfer mutates balances accurately
+        let start_alice = client.balance(alice);
+        let start_bob = client.balance(bob);
+        client.transfer(alice, bob, &100);
+        emitted_host_events += env.events().all().events().len();
+        let transfer_ok =
+            client.balance(alice) == start_alice - 100 && client.balance(bob) == start_bob + 100;
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-TRANSFER-01".to_string(),
+            passed: transfer_ok,
+            detail: "direct transfer updates sender and recipient balances".to_string(),
+        });
+
+        // SEP41-02: Zero-amount transfer succeeds without mutating balances
+        let pre_zero = client.balance(alice);
+        client.transfer(alice, bob, &0);
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-TRANSFER-ZERO-02".to_string(),
+            passed: client.balance(alice) == pre_zero,
+            detail: "zero-amount transfer succeeds with unchanged balance".to_string(),
+        });
+
+        // SEP41-03: Approve & allowance query
+        let exp_ledger = env.ledger().sequence() + 50;
+        client.approve(alice, spender, &250, &exp_ledger);
+        let allowed = client.allowance(alice, spender);
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-APPROVE-03".to_string(),
+            passed: allowed == 250,
+            detail: format!("approve recorded allowance={allowed} until ledger {exp_ledger}"),
+        });
+
+        // SEP41-04: transfer_from deducts both balance and allowance
+        let pre_tf_bob = client.balance(bob);
+        client.transfer_from(spender, alice, bob, &150);
+        let tf_ok =
+            client.balance(bob) == pre_tf_bob + 150 && client.allowance(alice, spender) == 100;
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-TRANSFER-FROM-04".to_string(),
+            passed: tf_ok,
+            detail: "transfer_from updates recipient balance and decrements allowance".to_string(),
+        });
+
+        // SEP41-05: Expired allowance returns 0
+        env.ledger().with_mut(|l| l.sequence_number = exp_ledger + 1);
+        let expired_allowed = client.allowance(alice, spender);
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-ALLOWANCE-EXPIRY-05".to_string(),
+            passed: expired_allowed == 0,
+            detail: format!("allowance after expiration ledger returned {expired_allowed}"),
+        });
+
+        // SEP41-06: Burn reduces holder balance
+        let pre_burn = client.balance(bob);
+        client.burn(bob, &50);
+        emitted_host_events += env.events().all().events().len();
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-BURN-06".to_string(),
+            passed: client.balance(bob) == pre_burn - 50,
+            detail: "burn decrements holder balance".to_string(),
+        });
+
+        HostConformanceReport {
+            target_name: target_name.to_string(),
+            checks,
+            emitted_host_events,
+        }
+    }
+
+    /// Convenience entrypoint that instantiates a real Stellar Asset Contract (SAC) in `Env`,
+    /// provisions balances, and runs the full SEP-41 host conformance suite against it.
+    pub fn run_against_real_sac() -> HostConformanceReport {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().with_mut(|l| l.sequence_number = 1000);
+
+        let issuer = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(issuer);
+        let token_id = sac.address();
+        let admin_client = StellarAssetClient::new(&env, &token_id);
+
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let spender = Address::generate(&env);
+        admin_client.mint(&alice, &1_000);
+
+        Self::run_behavioral_suite(&env, "StellarAssetContract-v2", &token_id, &alice, &bob, &spender)
+    }
+}
