@@ -184,6 +184,14 @@ impl TokenRunner {
         *state.balances.entry(from.to_string()).or_insert(0) -= amount;
         *state.balances.entry(to.to_string()).or_insert(0) += amount;
         state.allowances.get_mut(&key).unwrap().amount -= amount;
+        state.emitted_events.push(crate::events::EmittedTokenEvent {
+            ledger: state.current_ledger,
+            event: crate::events::TokenEventType::Transfer {
+                from: from.to_string(),
+                to: to.to_string(),
+                amount,
+            },
+        });
 
         Ok(())
     }
