@@ -23,6 +23,23 @@ impl HostConformanceReport {
     pub fn all_passed(&self) -> bool {
         !self.checks.is_empty() && self.checks.iter().all(|c| c.passed)
     }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let status = if self.all_passed() { "PASS" } else { "FAIL" };
+        let mut out = format!(
+            "# SEP-41 Host Conformance Report: {}\n\n- **Status:** {}\n- **Host Events Emitted:** {}\n\n| Requirement | Status | Detail |\n| :--- | :---: | :--- |\n",
+            self.target_name, status, self.emitted_host_events
+        );
+        for c in &self.checks {
+            let icon = if c.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!("| `{}` | {} | {} |\n", c.requirement_id, icon, c.detail));
+        }
+        out
+    }
 }
 
 /// Real Soroban host behavioral conformance runner for SEP-41 tokens.
