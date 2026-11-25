@@ -6,6 +6,10 @@ fn test_real_soroban_host_runner_passes_sac_conformance() {
     assert!(report.all_passed(), "all SEP-41 host checks should pass on real SAC");
     assert_eq!(report.checks.len(), 6);
     assert!(report.emitted_host_events > 0);
+    let md = report.to_markdown();
+    assert!(md.contains("StellarAssetContract-v2"));
+    assert!(md.contains("SEP41-ALLOWANCE-EXPIRY-05"));
+    assert!(report.to_json().unwrap().contains("\"target_name\""));
 }
 
 #[test]
