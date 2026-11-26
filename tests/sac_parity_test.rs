@@ -21,4 +21,8 @@ fn test_real_sac_parity_matrix_exposes_trustline_auth_and_clawback_divergences()
         .unwrap();
     assert!(clawback.sac_succeeded);
     assert!(clawback.diverged);
+
+    let md = matrix.to_markdown();
+    assert!(md.contains("SAC vs Custom SEP-41 Parity Matrix"));
+    assert!(md.contains("issuer_clawback"));
 }
