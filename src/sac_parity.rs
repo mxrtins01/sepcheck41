@@ -23,6 +23,21 @@ impl SacParityMatrix {
     pub fn divergence_count(&self) -> usize {
         self.entries.iter().filter(|e| e.diverged).count()
     }
+
+    pub fn to_markdown(&self) -> String {
+        let mut out = format!(
+            "# SAC vs Custom SEP-41 Parity Matrix\n\n- **Total Scenarios:** {}\n- **Divergences Detected:** {}\n\n| Scenario | SAC OK | Custom Expected | Diverged | Detail |\n| :--- | :---: | :---: | :---: | :--- |\n",
+            self.entries.len(),
+            self.divergence_count()
+        );
+        for e in &self.entries {
+            out.push_str(&format!(
+                "| `{}` | {} | {} | {} | {} |\n",
+                e.scenario, e.sac_succeeded, e.custom_token_expected, e.diverged, e.detail
+            ));
+        }
+        out
+    }
 }
 
 /// Merged SAC vs. Custom SEP-41 Token integration parity harness.
