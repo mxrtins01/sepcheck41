@@ -48,4 +48,8 @@ fn test_host_runner_passes_reference_token_and_catches_defective_allowance_expir
         .find(|c| c.requirement_id == "SEP41-ALLOWANCE-EXPIRY-05")
         .unwrap();
     assert!(!expiry_check.passed);
+
+    let (c_ref, c_bug) = SorobanHostRunner::run_comparative_reference_vs_defective();
+    assert!(c_ref.all_passed());
+    assert!(!c_bug.all_passed());
 }
