@@ -149,4 +149,39 @@ impl SorobanHostRunner {
 
         Self::run_behavioral_suite(&env, "StellarAssetContract-v2", &token_id, &alice, &bob, &spender)
     }
+
+    /// Execute both the conforming `ReferenceSep41Token` and intentionally defective `DefectiveSep41Token`
+    /// in a single Soroban host run to prove falsifiable behavioral detection.
+    pub fn run_comparative_reference_vs_defective() -> (HostConformanceReport, HostConformanceReport) {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().with_mut(|l| l.sequence_number = 1000);
+
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let spender = Address::generate(&env);
+
+        let ref_id = env.register(crate::fixture_tokens::ReferenceSep41Token, ());
+        crate::fixture_tokens::ReferenceSep41TokenClient::new(&env, &ref_id).mint(&alice, &1_000);
+        let ref_rep = Self::run_behavioral_suite(
+            &env,
+            "ReferenceSep41Token",
+            &ref_id,
+            &alice,
+            &bob,
+            &spender,
+        );
+
+        let bug_id = env.register(crate::fixture_tokens::DefectiveSep41Token, ());
+        crate::fixture_tokens::DefectiveSep41TokenClient::new(&env, &bug_id).mint(&alice, &1_000);
+        let bug_rep = Self::run_behavioral_suite(
+            &env,
+            "DefectiveSep41Token",
+            &bug_id,
+            &alice,
+            &bob,
+            &spender,
+        );
+        (ref_rep, bug_rep)
+    }
 }
