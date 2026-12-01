@@ -10,8 +10,13 @@ SEP-0041 standardizes the token interface on Soroban (`balance`, `transfer`, `tr
 
 - **Real SAC v2 Conformance (`sac`)**: Instantiates a live `StellarAssetContract` via `env.register_stellar_asset_contract_v2` and verifies transfers, zero-amount transfers, approvals, `transfer_from`, allowance expiry, and burns.
 - **Falsifiable Reference vs. Defective Proof (`compare`)**: Runs the identical Soroban host suite against a conforming `ReferenceSep41Token` (PASS) and an intentionally defective `DefectiveSep41Token` (FAIL on allowance expiry).
-- **Merged SAC vs. Custom Token Parity Matrix (`parity`)**: Exercises Stellar-specific issuer flags (`AUTH_REVOCABLE`, `AUTH_CLAWBACK_ENABLED`), `set_authorized(false)` trustline freezes, and issuer `clawback` to expose protocol-level divergences between native SACs and custom SEP-41 WASM tokens.
-- **External `.wasm` Loader & Inspector (`wasm`)**: Parses WebAssembly binary sections (`contractspecv0`, function exports), checks all 10 required SEP-41 entrypoints, and attempts live contract registration in `soroban_sdk::Env`.
+- **Merged SAC vs. Custom Token Dual-Execution Parity Matrix (`parity`)**: Deploys **both** a live Stellar Asset Contract v2 (`register_stellar_asset_contract_v2`) and a live custom SEP-41 contract (`ReferenceSep41Token`) in the same `soroban_sdk::Env`, executing identical operations on both sides (`standard_transfer`, `deauthorized_trustline_transfer`, `issuer_clawback`, `allowance_expiry_enforcement`) to prove real observed protocol divergences with zero hardcoded expectations.
+- **External `.wasm` Loader & Live Host Probe (`wasm`)**: Parses WebAssembly binary sections (`contractspecv0`, function exports), checks all 10 required SEP-41 export names, attempts live registration in `soroban_sdk::Env`, and executes 5 live read probes (`decimals`, `name`, `symbol`, `balance`, `allowance`) when host registration succeeds.
+
+## Scope & Honest Limitations
+
+- Full stateful behavioral conformance (`transfer`, `transfer_from`, `approve`, `allowance` expiry, `burn`) requires an initialized token with minted balances; for arbitrary external `.wasm` binaries without a standardized constructor/mint interface, `sepcheck41 wasm` performs export/spec inspection + live read-only host probes rather than claiming full stateful mutation coverage.
+- Built and verified against `soroban-sdk 29.0.1` (Protocol 28/29 host environment).
 
 ## Build & Run
 

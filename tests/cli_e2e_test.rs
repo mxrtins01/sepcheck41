@@ -33,7 +33,7 @@ fn cli_parity_reports_sac_divergences() {
     let out = Command::new(bin).args(["parity", "--format", "markdown"]).output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("# SAC vs Custom SEP-41 Parity Matrix"));
+    assert!(text.contains("# SAC vs Custom SEP-41 Dual-Execution Parity Matrix"));
     assert!(text.contains("deauthorized_trustline_transfer"));
     assert!(text.contains("issuer_clawback"));
 }

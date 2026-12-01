@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use soroban_sdk::{
-    testutils::Ledger,
+    testutils::{Address as _, Ledger},
     token::Client as TokenClient,
     Address, Env,
 };
@@ -31,6 +31,8 @@ pub struct WasmInspectionReport {
     pub host_registered: bool,
     pub host_registration_error: Option<String>,
     pub live_decimals_probe: Option<u32>,
+    pub live_read_probes_passed: usize,
+    pub live_read_probes_total: usize,
 }
 
 impl WasmInspectionReport {
@@ -177,6 +179,8 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
             host_registered: false,
             host_registration_error: Some("invalid WebAssembly magic/version header".to_string()),
             live_decimals_probe: None,
+            live_read_probes_passed: 0,
+            live_read_probes_total: 5,
         };
     }
 
@@ -186,11 +190,36 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
         env.ledger().with_mut(|l| l.sequence_number = 1000);
         let contract_id: Address = env.register(wasm_bytes, ());
         let client = TokenClient::new(&env, &contract_id);
-        client.try_decimals().ok().and_then(|res| res.ok())
+        let probe_a = Address::generate(&env);
+        let probe_b = Address::generate(&env);
+
+        let decimals = client.try_decimals().ok().and_then(|res| res.ok());
+        let mut passed = 0usize;
+        if decimals.is_some() {
+            passed += 1;
+        }
+        if client.try_name().ok().and_then(|r| r.ok()).is_some() {
+            passed += 1;
+        }
+        if client.try_symbol().ok().and_then(|r| r.ok()).is_some() {
+            passed += 1;
+        }
+        if client.try_balance(&probe_a).ok().and_then(|r| r.ok()).is_some() {
+            passed += 1;
+        }
+        if client
+            .try_allowance(&probe_a, &probe_b)
+            .ok()
+            .and_then(|r| r.ok())
+            .is_some()
+        {
+            passed += 1;
+        }
+        (decimals, passed)
     });
 
     match reg_result {
-        Ok(decimals) => WasmInspectionReport {
+        Ok((decimals, live_read_probes_passed)) => WasmInspectionReport {
             path: label.to_string(),
             byte_size: wasm_bytes.len(),
             valid_wasm_header: true,
@@ -200,6 +229,8 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
             host_registered: true,
             host_registration_error: None,
             live_decimals_probe: decimals,
+            live_read_probes_passed,
+            live_read_probes_total: 5,
         },
         Err(_) => WasmInspectionReport {
             path: label.to_string(),
@@ -214,6 +245,8 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
                     .to_string(),
             ),
             live_decimals_probe: None,
+            live_read_probes_passed: 0,
+            live_read_probes_total: 5,
         },
     }
 }
