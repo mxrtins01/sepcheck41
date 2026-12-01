@@ -21,8 +21,8 @@ Requires Rust 1.85+ (`soroban-sdk 29.0.1`).
 # Run live SEP-41 conformance suite against a real Stellar Asset Contract v2
 cargo run -- sac --format markdown
 
-# Run comparative reference (PASS) vs defective (FAIL) Soroban host check
-cargo run -- compare --format json
+# Run comparative reference (PASS) vs defective (FAIL) Soroban host check and export SARIF v2.1.0
+cargo run -- compare --format sarif --out sepcheck41-report.sarif.json
 
 # Run SAC vs Custom SEP-41 parity matrix (trustline auth freeze + clawback)
 cargo run -- parity --format markdown
@@ -33,7 +33,13 @@ cargo run -- wasm path/to/token.wasm --format json
 
 ## Verification
 
-Run the full unit, Soroban host, SAC parity, and E2E CLI test suite:
+Run the single-command reviewer verification script (unit tests, live Soroban host conformance, SAC parity, and E2E CLI checks):
+
+```bash
+./scripts/verify-all.sh
+```
+
+Or run Cargo directly:
 
 ```bash
 cargo test
