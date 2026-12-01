@@ -56,3 +56,34 @@ fn cli_wasm_loader_rejects_malformed_and_incomplete_wasm() {
     assert_eq!(json["host_registered"], false);
     assert_eq!(json["missing_sep41_exports"].as_array().unwrap().len(), 10);
 }
+
+#[test]
+fn cli_sarif_and_out_file_export() {
+    let bin = env!("CARGO_BIN_EXE_sepcheck41");
+    let out_file = std::env::temp_dir().join("sepcheck41_compare_sarif.json");
+    let _ = fs::remove_file(&out_file);
+
+    let out = Command::new(bin)
+        .args([
+            "compare",
+            "--format",
+            "sarif",
+            "--out",
+            out_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sarif: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
+    let _ = fs::remove_file(&out_file);
+    assert_eq!(sarif["version"], "2.1.0");
+    assert!(
+        !sarif["runs"][0]["results"].as_array().unwrap().is_empty(),
+        "defective token SARIF should contain at least 1 failing result"
+    );
+}

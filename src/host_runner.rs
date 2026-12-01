@@ -40,6 +40,46 @@ impl HostConformanceReport {
         }
         out
     }
+
+    pub fn to_sarif(&self) -> Result<String, serde_json::Error> {
+        let results: Vec<serde_json::Value> = self
+            .checks
+            .iter()
+            .filter(|c| !c.passed)
+            .map(|c| {
+                serde_json::json!({
+                    "ruleId": c.requirement_id,
+                    "level": "error",
+                    "message": { "text": c.detail }
+                })
+            })
+            .collect();
+        let rules: Vec<serde_json::Value> = self
+            .checks
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.requirement_id,
+                    "shortDescription": { "text": c.detail }
+                })
+            })
+            .collect();
+        let sarif = serde_json::json!({
+            "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+            "version": "2.1.0",
+            "runs": [{
+                "tool": {
+                    "driver": {
+                        "name": "sepcheck41",
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "rules": rules
+                    }
+                },
+                "results": results
+            }]
+        });
+        serde_json::to_string_pretty(&sarif)
+    }
 }
 
 /// Real Soroban host behavioral conformance runner for SEP-41 tokens.
