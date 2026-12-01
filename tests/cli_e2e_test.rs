@@ -9,7 +9,7 @@ fn cli_sac_subcommand_json_and_markdown() {
     assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["target_name"], "StellarAssetContract-v2");
-    assert!(json["checks"].as_array().unwrap().len() >= 6);
+    assert_eq!(json["checks"].as_array().unwrap().len(), 10);
 
     let md = Command::new(bin).args(["sac", "--format", "markdown"]).output().unwrap();
     assert!(md.status.success());
@@ -155,10 +155,13 @@ fn cli_wasm_parses_all_ten_sep41_exports_and_handles_cli_errors() {
     let _ = fs::remove_file(&wasm_path);
 
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1));
     assert_eq!(json["valid_wasm_header"], true);
     assert_eq!(json["has_contract_spec"], true);
     assert_eq!(json["exported_functions"].as_array().unwrap().len(), 10);
     assert_eq!(json["missing_sep41_exports"].as_array().unwrap().len(), 0);
+    assert_eq!(json["live_read_probes_passed"], 0);
+    assert_eq!(json["live_read_probes_total"], 5);
 
     // Invalid format returns exit code 2
     let bad_fmt = Command::new(bin)

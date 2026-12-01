@@ -36,8 +36,17 @@ pub struct WasmInspectionReport {
 }
 
 impl WasmInspectionReport {
+    /// Strict interface-probe gate: requires valid WASM header, `contractspecv0` custom section,
+    /// successful Soroban host registration, all 10 SEP-41 exports, AND 5/5 live Soroban host
+    /// read probes (`decimals`, `name`, `symbol`, `balance`, `allowance`).
+    /// Note: passing this gate does NOT prove full stateful SEP-41 behavioral conformance.
     pub fn passed_interface_check(&self) -> bool {
-        self.valid_wasm_header && self.host_registered && self.missing_sep41_exports.is_empty()
+        self.valid_wasm_header
+            && self.has_contract_spec
+            && self.host_registered
+            && self.missing_sep41_exports.is_empty()
+            && self.live_read_probes_total > 0
+            && self.live_read_probes_passed == self.live_read_probes_total
     }
 
     pub fn to_markdown(&self) -> String {
@@ -47,13 +56,15 @@ impl WasmInspectionReport {
             "FAIL"
         };
         format!(
-            "# SEP-41 External WASM Inspection: {}\n\n- **Status:** {}\n- **Size:** {} bytes\n- **Valid WASM Header:** {}\n- **Has `contractspecv0`:** {}\n- **Registered in Soroban Host:** {}\n- **Exported Functions:** {}\n- **Missing SEP-41 Exports:** {}\n",
+            "# SEP-41 External WASM Inspection: {}\n\n- **Status:** {}\n- **Size:** {} bytes\n- **Valid WASM Header:** {}\n- **Has `contractspecv0`:** {}\n- **Registered in Soroban Host:** {}\n- **Live Read Probes Passed:** {}/{}\n- **Exported Functions:** {}\n- **Missing SEP-41 Exports:** {}\n",
             self.path,
             status,
             self.byte_size,
             self.valid_wasm_header,
             self.has_contract_spec,
             self.host_registered,
+            self.live_read_probes_passed,
+            self.live_read_probes_total,
             if self.exported_functions.is_empty() {
                 "none".to_string()
             } else {

@@ -163,6 +163,46 @@ impl SorobanHostRunner {
             detail: "burn decrements holder balance".to_string(),
         });
 
+        // SEP41-07: Negative transfer amount must be rejected
+        let neg_rejected = client.try_transfer(alice, bob, &-1).is_err();
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-NEGATIVE-AMOUNT-07".to_string(),
+            passed: neg_rejected,
+            detail: "negative transfer amount is rejected by host contract".to_string(),
+        });
+
+        // SEP41-08: Transfer exceeding holder balance must be rejected
+        let over_amount = client.balance(alice) + 1;
+        let over_rejected = client.try_transfer(alice, bob, &over_amount).is_err();
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-INSUFFICIENT-BALANCE-08".to_string(),
+            passed: over_rejected,
+            detail: "transfer exceeding sender balance is rejected".to_string(),
+        });
+
+        // SEP41-09: burn_from deducts both holder balance and spender allowance
+        let burn_exp = env.ledger().sequence() + 25;
+        client.approve(alice, spender, &40, &burn_exp);
+        let pre_bf_alice = client.balance(alice);
+        let bf_ok = client.try_burn_from(spender, alice, &25).is_ok()
+            && client.balance(alice) == pre_bf_alice - 25
+            && client.allowance(alice, spender) == 15;
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-BURN-FROM-09".to_string(),
+            passed: bf_ok,
+            detail: "burn_from decrements holder balance and spender allowance".to_string(),
+        });
+
+        // SEP41-10: Token metadata queries (decimals, name, symbol) succeed
+        let meta_ok = client.try_decimals().is_ok()
+            && client.try_name().map(|r| r.map(|s| !s.is_empty()).unwrap_or(false)).unwrap_or(false)
+            && client.try_symbol().map(|r| r.map(|s| !s.is_empty()).unwrap_or(false)).unwrap_or(false);
+        checks.push(HostCheckOutcome {
+            requirement_id: "SEP41-METADATA-10".to_string(),
+            passed: meta_ok,
+            detail: "decimals, name, and symbol return valid non-empty metadata".to_string(),
+        });
+
         HostConformanceReport {
             target_name: target_name.to_string(),
             checks,

@@ -49,6 +49,7 @@ impl ReferenceSep41Token {
 
     pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
         from.require_auth();
+        assert!(amount >= 0, "negative amount");
         let fb = Self::balance(env.clone(), from.clone());
         assert!(fb >= amount, "insufficient balance");
         env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
@@ -81,6 +82,29 @@ impl ReferenceSep41Token {
 
     pub fn burn(env: Env, from: Address, amount: i128) {
         from.require_auth();
+        assert!(amount >= 0, "negative amount");
+        let fb = Self::balance(env.clone(), from.clone());
+        assert!(fb >= amount, "insufficient balance");
+        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
+    }
+
+    pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128) {
+        spender.require_auth();
+        assert!(amount >= 0, "negative amount");
+        let allowed = Self::allowance(env.clone(), from.clone(), spender.clone());
+        assert!(allowed >= amount, "insufficient allowance");
+        let entry: RefAllowance = env
+            .storage()
+            .persistent()
+            .get(&RefKey::Allow(from.clone(), spender.clone()))
+            .unwrap();
+        env.storage().persistent().set(
+            &RefKey::Allow(from.clone(), spender),
+            &RefAllowance {
+                amount: allowed - amount,
+                expiration_ledger: entry.expiration_ledger,
+            },
+        );
         let fb = Self::balance(env.clone(), from.clone());
         assert!(fb >= amount, "insufficient balance");
         env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
