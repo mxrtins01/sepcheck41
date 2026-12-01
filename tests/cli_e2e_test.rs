@@ -87,3 +87,83 @@ fn cli_sarif_and_out_file_export() {
         "defective token SARIF should contain at least 1 failing result"
     );
 }
+
+fn push_leb_u32(buf: &mut Vec<u8>, mut val: u32) {
+    loop {
+        let mut byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn build_sep41_export_wasm() -> Vec<u8> {
+    let mut wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+    // Custom section: contractspecv0
+    let mut custom = Vec::new();
+    let cname = b"contractspecv0";
+    push_leb_u32(&mut custom, cname.len() as u32);
+    custom.extend_from_slice(cname);
+    custom.extend_from_slice(&[0u8; 4]);
+    wasm.push(0x00);
+    push_leb_u32(&mut wasm, custom.len() as u32);
+    wasm.extend_from_slice(&custom);
+
+    // Export section (id=7) with all 10 SEP-41 functions
+    let exports = [
+        "allowance",
+        "approve",
+        "balance",
+        "transfer",
+        "transfer_from",
+        "burn",
+        "burn_from",
+        "decimals",
+        "name",
+        "symbol",
+    ];
+    let mut exp_sec = Vec::new();
+    push_leb_u32(&mut exp_sec, exports.len() as u32);
+    for (idx, name) in exports.iter().enumerate() {
+        push_leb_u32(&mut exp_sec, name.len() as u32);
+        exp_sec.extend_from_slice(name.as_bytes());
+        exp_sec.push(0x00); // func export
+        push_leb_u32(&mut exp_sec, idx as u32);
+    }
+    wasm.push(0x07);
+    push_leb_u32(&mut wasm, exp_sec.len() as u32);
+    wasm.extend_from_slice(&exp_sec);
+    wasm
+}
+
+#[test]
+fn cli_wasm_parses_all_ten_sep41_exports_and_handles_cli_errors() {
+    let bin = env!("CARGO_BIN_EXE_sepcheck41");
+    let wasm_path = std::env::temp_dir().join("sepcheck41_all_exports_e2e.wasm");
+    fs::write(&wasm_path, build_sep41_export_wasm()).unwrap();
+
+    let out = Command::new(bin)
+        .args(["wasm", wasm_path.to_str().unwrap(), "--format", "json"])
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&wasm_path);
+
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["valid_wasm_header"], true);
+    assert_eq!(json["has_contract_spec"], true);
+    assert_eq!(json["exported_functions"].as_array().unwrap().len(), 10);
+    assert_eq!(json["missing_sep41_exports"].as_array().unwrap().len(), 0);
+
+    // Invalid format returns exit code 2
+    let bad_fmt = Command::new(bin)
+        .args(["sac", "--format", "xml"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_fmt.status.code(), Some(2));
+}
