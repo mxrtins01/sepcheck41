@@ -5,13 +5,23 @@ use std::process::Command;
 fn cli_sac_subcommand_json_and_markdown() {
     let bin = env!("CARGO_BIN_EXE_sepcheck41");
 
-    let out = Command::new(bin).args(["sac", "--format", "json"]).output().unwrap();
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(bin)
+        .args(["sac", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["target_name"], "StellarAssetContract-v2");
-    assert_eq!(json["checks"].as_array().unwrap().len(), 10);
+    assert_eq!(json["checks"].as_array().unwrap().len(), 16);
 
-    let md = Command::new(bin).args(["sac", "--format", "markdown"]).output().unwrap();
+    let md = Command::new(bin)
+        .args(["sac", "--format", "markdown"])
+        .output()
+        .unwrap();
     assert!(md.status.success());
     let text = String::from_utf8(md.stdout).unwrap();
     assert!(text.contains("# SEP-41 Host Conformance Report: StellarAssetContract-v2"));
@@ -22,7 +32,11 @@ fn cli_sac_subcommand_json_and_markdown() {
 fn cli_compare_proves_reference_pass_and_defective_fail() {
     let bin = env!("CARGO_BIN_EXE_sepcheck41");
     let out = Command::new(bin).args(["compare"]).output().unwrap();
-    assert!(out.status.success(), "stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["falsifiable_divergence_proven"], true);
 }
@@ -30,12 +44,61 @@ fn cli_compare_proves_reference_pass_and_defective_fail() {
 #[test]
 fn cli_parity_reports_sac_divergences() {
     let bin = env!("CARGO_BIN_EXE_sepcheck41");
-    let out = Command::new(bin).args(["parity", "--format", "markdown"]).output().unwrap();
+    let out = Command::new(bin)
+        .args(["parity", "--format", "markdown"])
+        .output()
+        .unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("# SAC vs Custom SEP-41 Dual-Execution Parity Matrix"));
+    assert!(text.contains("**Verdict:** PASS"));
     assert!(text.contains("deauthorized_trustline_transfer"));
     assert!(text.contains("issuer_clawback"));
+
+    // Negative test: --defective MUST exit 1 due to unexpected allowance-expiry divergence
+    let def_out = Command::new(bin)
+        .args(["parity", "--defective", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(def_out.status.code(), Some(1));
+    let def_json: serde_json::Value = serde_json::from_slice(&def_out.stdout).unwrap();
+    assert_eq!(def_json["custom_target"], "DefectiveSep41Token");
+}
+
+#[test]
+fn cli_auth_and_flagship_verify_subcommands() {
+    let bin = env!("CARGO_BIN_EXE_sepcheck41");
+
+    let auth_out = Command::new(bin)
+        .args(["auth", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        auth_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&auth_out.stderr)
+    );
+    let auth_json: serde_json::Value = serde_json::from_slice(&auth_out.stdout).unwrap();
+    assert_eq!(auth_json["auth_enforcement_proven"], true);
+
+    let verify_out = Command::new(bin)
+        .args(["verify", "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        verify_out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    let verify_json: serde_json::Value = serde_json::from_slice(&verify_out.stdout).unwrap();
+    assert_eq!(verify_json["overall_passed"], true);
+    assert_eq!(verify_json["summary"]["controls_passed"], true);
+    assert_eq!(verify_json["summary"]["isolated_defects_caught"], true);
+    assert_eq!(
+        verify_json["summary"]["authorization_enforcement_verified"],
+        true
+    );
+    assert_eq!(verify_json["summary"]["sac_parity_verified"], true);
 }
 
 #[test]

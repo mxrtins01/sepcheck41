@@ -16,7 +16,10 @@ fn test_direct_transfer_and_balance_conservation() {
     assert_eq!(*state.balances.get("BOB").unwrap(), 700_000);
 
     let final_total: i128 = state.balances.values().sum();
-    assert_eq!(initial_total, final_total, "Total balance must be conserved");
+    assert_eq!(
+        initial_total, final_total,
+        "Total balance must be conserved"
+    );
 }
 
 #[test]
@@ -50,7 +53,10 @@ fn test_allowance_lifecycle_and_spend_down() {
         .allowances
         .get(&("ALICE".to_string(), "SPENDER".to_string()))
         .unwrap();
-    assert_eq!(allowance.amount, 200_000, "Allowance must decay by exact transfer amount");
+    assert_eq!(
+        allowance.amount, 200_000,
+        "Allowance must decay by exact transfer amount"
+    );
 }
 
 #[test]
@@ -82,11 +88,13 @@ fn test_burn_and_supply_invariant() {
     TokenRunner::verify_supply_invariant(&state).expect("Post-burn supply invariant valid");
 
     // Over-burn
-    let err = TokenRunner::burn(&mut state, "ALICE", 700_000, true).expect_err("Over-burn must fail");
+    let err =
+        TokenRunner::burn(&mut state, "ALICE", 700_000, true).expect_err("Over-burn must fail");
     assert!(matches!(err, TokenError::InsufficientBalance { .. }));
 
     // Unauthorized burn
-    let unauth_err = TokenRunner::burn(&mut state, "ALICE", 100_000, false).expect_err("Unauth burn fails");
+    let unauth_err =
+        TokenRunner::burn(&mut state, "ALICE", 100_000, false).expect_err("Unauth burn fails");
     assert!(matches!(unauth_err, TokenError::Unauthorized(..)));
 }
 
@@ -104,7 +112,10 @@ fn test_burn_from_with_allowance() {
 
     assert_eq!(*state.balances.get("ALICE").unwrap(), 800_000);
     assert_eq!(state.total_supply, 800_000);
-    let allowance = state.allowances.get(&("ALICE".to_string(), "SPENDER".to_string())).unwrap();
+    let allowance = state
+        .allowances
+        .get(&("ALICE".to_string(), "SPENDER".to_string()))
+        .unwrap();
     assert_eq!(allowance.amount, 300_000);
     TokenRunner::verify_supply_invariant(&state).expect("Post burn_from invariant valid");
 
@@ -121,26 +132,31 @@ fn test_allowance_invariants() {
     TokenRunner::verify_allowance_invariants(&state).expect("Valid allowance invariant");
 
     // Manually corrupt allowance to negative
-    state.allowances.get_mut(&("ALICE".to_string(), "SPENDER".to_string())).unwrap().amount = -50;
-    let err = TokenRunner::verify_allowance_invariants(&state).expect_err("Negative allowance must fail");
+    state
+        .allowances
+        .get_mut(&("ALICE".to_string(), "SPENDER".to_string()))
+        .unwrap()
+        .amount = -50;
+    let err =
+        TokenRunner::verify_allowance_invariants(&state).expect_err("Negative allowance must fail");
     assert!(matches!(err, TokenError::NegativeAllowance { .. }));
 }
 
 #[test]
 fn test_clawback_operation_and_events() {
     let mut state = MockTokenState::new("Clawback Token", "CLAW", 7);
-    state.mint("USER_A", 1_000_0000000);
+    state.mint("USER_A", 10_000_000_000);
 
-    TokenRunner::clawback(&mut state, "ADMIN_A", "USER_A", 400_0000000, true)
+    TokenRunner::clawback(&mut state, "ADMIN_A", "USER_A", 4_000_000_000, true)
         .expect("Clawback should succeed");
 
-    assert_eq!(state.balances.get("USER_A"), Some(&600_0000000));
-    assert_eq!(state.total_supply, 600_0000000);
+    assert_eq!(state.balances.get("USER_A"), Some(&6_000_000_000));
+    assert_eq!(state.total_supply, 6_000_000_000);
 
     assert!(state.emitted_events.iter().any(|e| matches!(
         &e.event,
         sepcheck41::TokenEventType::Clawback { admin, from, amount }
-            if admin == "ADMIN_A" && from == "USER_A" && *amount == 400_0000000
+            if admin == "ADMIN_A" && from == "USER_A" && *amount == 4_000_000_000
     )));
 }
 
@@ -149,11 +165,17 @@ fn test_zero_allowance_reset() {
     let mut state = MockTokenState::new("Native Token", "NTK", 7);
     TokenRunner::approve(&mut state, "ALICE", "SPENDER", 500_000, 1500, true).unwrap();
 
-    let entry = state.allowances.get(&("ALICE".to_string(), "SPENDER".to_string())).unwrap();
+    let entry = state
+        .allowances
+        .get(&("ALICE".to_string(), "SPENDER".to_string()))
+        .unwrap();
     assert_eq!(entry.amount, 500_000);
 
     TokenRunner::reset_allowance(&mut state, "ALICE", "SPENDER", true).unwrap();
-    let reset_entry = state.allowances.get(&("ALICE".to_string(), "SPENDER".to_string())).unwrap();
+    let reset_entry = state
+        .allowances
+        .get(&("ALICE".to_string(), "SPENDER".to_string()))
+        .unwrap();
     assert_eq!(reset_entry.amount, 0);
 
     let err = TokenRunner::reset_allowance(&mut state, "ALICE", "SPENDER", false).unwrap_err();
@@ -168,8 +190,8 @@ fn test_metadata_scaling_helpers() {
         symbol: "USDC".into(),
     };
 
-    assert_eq!(meta.format_scaled(10_0000000), "10.0000000");
-    assert_eq!(meta.format_scaled(1_5000000), "1.5000000");
+    assert_eq!(meta.format_scaled(100_000_000), "10.0000000");
+    assert_eq!(meta.format_scaled(15_000_000), "1.5000000");
     assert_eq!(meta.format_scaled(42), "0.0000042");
 }
 
@@ -247,7 +269,7 @@ fn test_token_scorecard_csv_export() {
     let guide = std::path::Path::new("docs/CLI_GUIDE.md");
     assert!(guide.exists());
     let guide_content = std::fs::read_to_string(guide).expect("read guide");
-    assert!(guide_content.contains("SEP-0041 Token Interface Conformance Guide"));
+    assert!(guide_content.contains("sepcheck41 CLI Guide"));
 }
 
 #[test]

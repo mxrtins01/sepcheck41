@@ -22,10 +22,7 @@ pub enum TokenError {
     },
 
     #[error("Allowance expired at ledger {expiration}, current ledger {current}")]
-    AllowanceExpired {
-        expiration: u32,
-        current: u32,
-    },
+    AllowanceExpired { expiration: u32, current: u32 },
 
     #[error("Negative transfer amount {0} disallowed")]
     NegativeAmount(i128),
@@ -34,9 +31,15 @@ pub enum TokenError {
     SupplyInvariantViolation { expected: i128, actual: i128 },
 
     #[error("Allowance invariant violation: negative allowance for ({from}, {spender}): {amount}")]
-    NegativeAllowance { from: String, spender: String, amount: i128 },
+    NegativeAllowance {
+        from: String,
+        spender: String,
+        amount: i128,
+    },
 
-    #[error("Allowance expiration {expiration} exceeds maximum permitted ledger horizon {max_allowed}")]
+    #[error(
+        "Allowance expiration {expiration} exceeds maximum permitted ledger horizon {max_allowed}"
+    )]
     AllowanceExpirationExceeded { expiration: u32, max_allowed: u32 },
 }
 
@@ -303,11 +306,19 @@ impl TokenRunner {
     }
 
     pub fn name(state: &MockTokenState) -> String {
-        state.metadata.as_ref().map(|m| m.name.clone()).unwrap_or_default()
+        state
+            .metadata
+            .as_ref()
+            .map(|m| m.name.clone())
+            .unwrap_or_default()
     }
 
     pub fn symbol(state: &MockTokenState) -> String {
-        state.metadata.as_ref().map(|m| m.symbol.clone()).unwrap_or_default()
+        state
+            .metadata
+            .as_ref()
+            .map(|m| m.symbol.clone())
+            .unwrap_or_default()
     }
 
     pub fn batch_transfer(

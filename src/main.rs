@@ -1,4 +1,15 @@
-use sepcheck41::{inspect_external_wasm_file, SacParityRunner, SorobanHostRunner};
+use sepcheck41::{
+    inspect_external_wasm_file, AcceptsPastApproveToken, AcceptsPastApproveTokenClient,
+    DefectiveSep41Token, DefectiveSep41TokenClient, MapEventsReferenceToken,
+    MapEventsReferenceTokenClient, MissingEventsToken, MissingEventsTokenClient,
+    NegativeAmountToken, NegativeAmountTokenClient, SacParityRunner, SorobanHostRunner,
+    WrongAllowanceMutationToken, WrongAllowanceMutationTokenClient, WrongBalanceMutationToken,
+    WrongBalanceMutationTokenClient, WrongEventPayloadToken, WrongEventPayloadTokenClient,
+};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger},
+    Address, Env,
+};
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -7,6 +18,8 @@ use std::process::ExitCode;
 struct CliOpts<'a> {
     format: &'a str,
     out_path: Option<&'a str>,
+    defective: bool,
+    wasm_path: Option<&'a str>,
 }
 
 fn print_usage() {
@@ -14,17 +27,35 @@ fn print_usage() {
         "Usage: sepcheck41 <command> [options]
 
 Commands:
-  sac [--format json|markdown|sarif] [--out <file>]            Run live SEP-41 host conformance suite against a real SAC v2
-  compare [--format json|markdown|sarif] [--out <file>]        Compare conforming reference token vs defective token in Soroban host
-  parity [--format json|markdown] [--out <file>]               Run SAC vs custom SEP-41 parity matrix (auth revocation, clawback)
-  wasm <file.wasm> [--format json|markdown] [--out <file>]     Inspect an external .wasm binary for SEP-41 exports & host registration
+  verify [--wasm <file.wasm>] [--format json|markdown] [--out <file>]
+      Run the complete flagship verification experiment (controls, isolated defects,
+      genuine authorization enforcement, SAC parity assertions, and optional external WASM)
+  sac [--format json|markdown|sarif] [--out <file>]
+      Run 16-check live SEP-41 behavioral conformance suite against a real SAC v2
+  auth [--format json|markdown|sarif] [--out <file>]
+      Run genuine authorization-enforcement suite (no mock_all_auths) against SAC v2,
+      ReferenceSep41Token, and negative-control MissingAuthToken
+  compare [--format json|markdown|sarif] [--out <file>]
+      Compare conforming ReferenceSep41Token vs isolated-defect DefectiveSep41Token
+  parity [--defective] [--format json|markdown] [--out <file>]
+      Run dual-execution SAC v2 vs custom SEP-41 parity matrix and assert expected outcomes
+  wasm <file.wasm> [--format json|markdown] [--out <file>]
+      Inspect an external .wasm binary for SEP-41 contractspecv0 signatures, exports,
+      Soroban host registration, and 5 live read-only probes
 "
     );
 }
 
-fn parse_opts(args: &[String], allow_sarif: bool) -> Result<CliOpts<'_>, String> {
+fn parse_opts(
+    args: &[String],
+    allow_sarif: bool,
+    allow_defective: bool,
+    allow_wasm_opt: bool,
+) -> Result<CliOpts<'_>, String> {
     let mut format = "json";
     let mut out_path = None;
+    let mut defective = false;
+    let mut wasm_path = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -42,6 +73,17 @@ fn parse_opts(args: &[String], allow_sarif: bool) -> Result<CliOpts<'_>, String>
                 out_path = Some(args[i + 1].as_str());
                 i += 2;
             }
+            "--defective" if allow_defective => {
+                defective = true;
+                i += 1;
+            }
+            "--wasm" if allow_wasm_opt => {
+                if i + 1 >= args.len() {
+                    return Err("--wasm requires a file path".to_string());
+                }
+                wasm_path = Some(args[i + 1].as_str());
+                i += 2;
+            }
             other => return Err(format!("unexpected option: {other}")),
         }
     }
@@ -49,7 +91,12 @@ fn parse_opts(args: &[String], allow_sarif: bool) -> Result<CliOpts<'_>, String>
     if !valid {
         return Err(format!("unsupported format '{format}'"));
     }
-    Ok(CliOpts { format, out_path })
+    Ok(CliOpts {
+        format,
+        out_path,
+        defective,
+        wasm_path,
+    })
 }
 
 fn emit_output(content: &str, out_path: Option<&str>) -> Result<(), String> {
@@ -61,6 +108,219 @@ fn emit_output(content: &str, out_path: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn run_isolated_mutant_check<F>(
+    name: &str,
+    expected_failed_id: &str,
+    register_and_mint: F,
+) -> serde_json::Value
+where
+    F: FnOnce(&Env, &Address) -> Address,
+{
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 1000);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let spender = Address::generate(&env);
+    let id = register_and_mint(&env, &alice);
+    let report = SorobanHostRunner::run_behavioral_suite(&env, name, &id, &alice, &bob, &spender);
+    let failed_ids: Vec<String> = report
+        .failed_checks()
+        .into_iter()
+        .map(|c| c.requirement_id.clone())
+        .collect();
+    let caught = !report.all_passed() && failed_ids.iter().any(|id| id == expected_failed_id);
+    serde_json::json!({
+        "target_name": name,
+        "expected_failed_requirement": expected_failed_id,
+        "actual_failed_requirements": failed_ids,
+        "verdict": report.verdict,
+        "defect_caught": caught
+    })
+}
+
+fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
+    // 1. Controls
+    let sac_report = SorobanHostRunner::run_against_real_sac();
+    let (ref_report, def_expiry_report) =
+        SorobanHostRunner::run_comparative_reference_vs_defective();
+
+    let env_map = Env::default();
+    env_map.mock_all_auths();
+    env_map.ledger().with_mut(|l| l.sequence_number = 1000);
+    let m_alice = Address::generate(&env_map);
+    let m_bob = Address::generate(&env_map);
+    let m_spender = Address::generate(&env_map);
+    let map_id = env_map.register(MapEventsReferenceToken, ());
+    MapEventsReferenceTokenClient::new(&env_map, &map_id).mint(&m_alice, &1_000);
+    let map_report = SorobanHostRunner::run_behavioral_suite(
+        &env_map,
+        "MapEventsReferenceToken",
+        &map_id,
+        &m_alice,
+        &m_bob,
+        &m_spender,
+    );
+
+    // 2. Isolated deliberate defects
+    let mutants = vec![
+        run_isolated_mutant_check(
+            "DefectiveSep41Token",
+            "SEP41-ALLOWANCE-BOUNDARY-09",
+            |env, alice| {
+                let id = env.register(DefectiveSep41Token, ());
+                DefectiveSep41TokenClient::new(env, &id).mint(alice, &1_000);
+                id
+            },
+        ),
+        run_isolated_mutant_check("MissingEventsToken", "SEP41-TRANSFER-01", |env, alice| {
+            let id = env.register(MissingEventsToken, ());
+            MissingEventsTokenClient::new(env, &id).mint(alice, &1_000);
+            id
+        }),
+        run_isolated_mutant_check(
+            "WrongEventPayloadToken",
+            "SEP41-TRANSFER-01",
+            |env, alice| {
+                let id = env.register(WrongEventPayloadToken, ());
+                WrongEventPayloadTokenClient::new(env, &id).mint(alice, &1_000);
+                id
+            },
+        ),
+        run_isolated_mutant_check(
+            "NegativeAmountToken",
+            "SEP41-NEGATIVE-AMOUNT-13",
+            |env, alice| {
+                let id = env.register(NegativeAmountToken, ());
+                NegativeAmountTokenClient::new(env, &id).mint(alice, &1_000);
+                id
+            },
+        ),
+        run_isolated_mutant_check(
+            "WrongBalanceMutationToken",
+            "SEP41-TRANSFER-01",
+            |env, alice| {
+                let id = env.register(WrongBalanceMutationToken, ());
+                WrongBalanceMutationTokenClient::new(env, &id).mint(alice, &1_000);
+                id
+            },
+        ),
+        run_isolated_mutant_check(
+            "WrongAllowanceMutationToken",
+            "SEP41-TRANSFER-FROM-08",
+            |env, alice| {
+                let id = env.register(WrongAllowanceMutationToken, ());
+                WrongAllowanceMutationTokenClient::new(env, &id).mint(alice, &1_000);
+                id
+            },
+        ),
+        run_isolated_mutant_check(
+            "AcceptsPastApproveToken",
+            "SEP41-APPROVE-PAST-LEDGER-06",
+            |env, alice| {
+                let id = env.register(AcceptsPastApproveToken, ());
+                AcceptsPastApproveTokenClient::new(env, &id).mint(alice, &1_000);
+                id
+            },
+        ),
+    ];
+
+    // 3. Genuine authorization enforcement (NO mock_all_auths)
+    let auth_sac = SorobanHostRunner::run_auth_enforcement_against_real_sac();
+    let auth_ref = SorobanHostRunner::run_auth_enforcement_against_reference();
+    let auth_missing = SorobanHostRunner::run_auth_enforcement_against_missing_auth_mutant();
+
+    // 4. SAC parity (positive + negative)
+    let parity_ref = SacParityRunner::run_real_sac_parity_matrix();
+    let parity_def = SacParityRunner::run_sac_parity_against_defective();
+
+    // 5. Optional external WASM inspection
+    let wasm_report = if let Some(p) = opts.wasm_path {
+        match inspect_external_wasm_file(Path::new(p)) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
+
+    let controls_ok = sac_report.all_passed() && ref_report.all_passed() && map_report.all_passed();
+    let defects_ok = !def_expiry_report.all_passed()
+        && mutants
+            .iter()
+            .all(|m| m["defect_caught"].as_bool() == Some(true));
+    let auth_ok = auth_sac.all_passed()
+        && auth_ref.all_passed()
+        && !auth_missing.all_passed()
+        && auth_missing.failed_checks().len() == 5;
+    let parity_ok = parity_ref.all_assertions_passed() && !parity_def.all_assertions_passed();
+    let wasm_ok = wasm_report
+        .as_ref()
+        .map(|r| r.passed_interface_check())
+        .unwrap_or(true);
+    let overall_passed = controls_ok && defects_ok && auth_ok && parity_ok && wasm_ok;
+
+    let payload = serde_json::json!({
+        "tool": "sepcheck41",
+        "version": env!("CARGO_PKG_VERSION"),
+        "overall_passed": overall_passed,
+        "summary": {
+            "controls_passed": controls_ok,
+            "isolated_defects_caught": defects_ok,
+            "authorization_enforcement_verified": auth_ok,
+            "sac_parity_verified": parity_ok,
+            "external_wasm_verified": wasm_report.as_ref().map(|r| r.passed_interface_check())
+        },
+        "controls": {
+            "sac_v2": sac_report,
+            "reference_vec_events": ref_report,
+            "reference_map_events": map_report
+        },
+        "isolated_defects": mutants,
+        "authorization": {
+            "sac_v2": auth_sac,
+            "reference": auth_ref,
+            "missing_auth_mutant": auth_missing
+        },
+        "parity": {
+            "reference_vs_sac": parity_ref,
+            "defective_vs_sac": parity_def
+        },
+        "external_wasm": wasm_report
+    });
+
+    let rendered = if opts.format == "markdown" {
+        format!(
+            "# sepcheck41 Flagship Verification Report\n\n- **Overall Passed:** {}\n- **Controls (SAC v2, Ref Vec, Ref Map):** {}\n- **Isolated Defects Caught (7/7):** {}\n- **Genuine Authorization Enforcement (SAC, Ref, MissingAuth mutant):** {}\n- **SAC Parity (Reference PASS + Defective FAIL):** {}\n- **External WASM:** {}\n",
+            overall_passed,
+            controls_ok,
+            defects_ok,
+            auth_ok,
+            parity_ok,
+            wasm_report
+                .as_ref()
+                .map(|r| format!("{:?} (sha256={})", r.verdict, r.wasm_sha256))
+                .unwrap_or_else(|| "not supplied".to_string())
+        )
+    } else {
+        serde_json::to_string_pretty(&payload).unwrap_or_default()
+    };
+
+    if let Err(e) = emit_output(&rendered, opts.out_path) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+
+    if overall_passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" {
@@ -69,8 +329,18 @@ fn main() -> ExitCode {
     }
 
     match args[0].as_str() {
+        "verify" => {
+            let opts = match parse_opts(&args[1..], false, false, true) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            run_flagship_verify(&opts)
+        }
         "sac" => {
-            let opts = match parse_opts(&args[1..], true) {
+            let opts = match parse_opts(&args[1..], true, false, false) {
                 Ok(o) => o,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -93,8 +363,50 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         }
+        "auth" => {
+            let opts = match parse_opts(&args[1..], true, false, false) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            let sac_auth = SorobanHostRunner::run_auth_enforcement_against_real_sac();
+            let ref_auth = SorobanHostRunner::run_auth_enforcement_against_reference();
+            let missing_auth =
+                SorobanHostRunner::run_auth_enforcement_against_missing_auth_mutant();
+            let passed = sac_auth.all_passed()
+                && ref_auth.all_passed()
+                && !missing_auth.all_passed()
+                && missing_auth.failed_checks().len() == 5;
+            let rendered = match opts.format {
+                "markdown" => format!(
+                    "{}\n---\n\n{}\n---\n\n{}",
+                    sac_auth.to_markdown(),
+                    ref_auth.to_markdown(),
+                    missing_auth.to_markdown()
+                ),
+                "sarif" => missing_auth.to_sarif().unwrap_or_default(),
+                _ => serde_json::to_string_pretty(&serde_json::json!({
+                    "sac_v2": sac_auth,
+                    "reference": ref_auth,
+                    "missing_auth_mutant": missing_auth,
+                    "auth_enforcement_proven": passed
+                }))
+                .unwrap_or_default(),
+            };
+            if let Err(e) = emit_output(&rendered, opts.out_path) {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+            if passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
         "compare" => {
-            let opts = match parse_opts(&args[1..], true) {
+            let opts = match parse_opts(&args[1..], true, false, false) {
                 Ok(o) => o,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -105,7 +417,11 @@ fn main() -> ExitCode {
                 SorobanHostRunner::run_comparative_reference_vs_defective();
             let rendered = match opts.format {
                 "markdown" => {
-                    format!("{}\n---\n\n{}", ref_report.to_markdown(), def_report.to_markdown())
+                    format!(
+                        "{}\n---\n\n{}",
+                        ref_report.to_markdown(),
+                        def_report.to_markdown()
+                    )
                 }
                 "sarif" => def_report.to_sarif().unwrap_or_default(),
                 _ => {
@@ -128,14 +444,18 @@ fn main() -> ExitCode {
             }
         }
         "parity" => {
-            let opts = match parse_opts(&args[1..], false) {
+            let opts = match parse_opts(&args[1..], false, true, false) {
                 Ok(o) => o,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(2);
                 }
             };
-            let matrix = SacParityRunner::run_real_sac_parity_matrix();
+            let matrix = if opts.defective {
+                SacParityRunner::run_sac_parity_against_defective()
+            } else {
+                SacParityRunner::run_real_sac_parity_matrix()
+            };
             let rendered = if opts.format == "markdown" {
                 matrix.to_markdown()
             } else {
@@ -145,7 +465,11 @@ fn main() -> ExitCode {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
-            ExitCode::SUCCESS
+            if matrix.all_assertions_passed() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
         "wasm" => {
             if args.len() < 2 {
@@ -153,7 +477,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
             let wasm_path = Path::new(&args[1]);
-            let opts = match parse_opts(&args[2..], false) {
+            let opts = match parse_opts(&args[2..], false, false, false) {
                 Ok(o) => o,
                 Err(e) => {
                     eprintln!("error: {e}");

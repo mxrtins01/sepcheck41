@@ -1,0 +1,39 @@
+# SEP-0041 Specification Coverage Matrix
+
+Reference specification: [SEP-0041 Soroban Token Interface v0.5.2](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md) (Updated 2026-08-24).
+
+## Mandatory vs. Optional Distinction
+
+- **Mandatory interface methods (10):** `allowance`, `approve`, `balance`, `transfer`, `transfer_from`, `burn`, `burn_from`, `decimals`, `name`, `symbol`.
+- **Optional / implementation-defined administrative methods:** `mint`, `clawback`, `init_asset` (SEP-41 intentionally does not standardize their function signatures; however, when a contract performs mint or clawback, it MUST emit conforming `mint` / `clawback` events and update total supply accordingly).
+- **Dual event data formats (SEP-41 v0.5.0+):** Tokens may emit events in either single-value/vec format OR map format (`Map<Symbol, Val>`), and may include additional topics or map keys. `sepcheck41` accepts both formats.
+
+## Requirement-to-Test Mapping
+
+| Requirement ID | SEP-41 Clause | Mandatory / Optional | Verified By (Host Check / Test) | Isolated Negative Control |
+| :--- | :--- | :---: | :--- | :--- |
+| `SEP41-TRANSFER-01` | `transfer` balance mutation & `transfer` event | Mandatory | `host_runner::run_behavioral_suite`, `tests/host_conformance_test.rs` | `MissingEventsToken`, `WrongEventPayloadToken`, `WrongBalanceMutationToken` |
+| `SEP41-TRANSFER-ZERO-02` | `transfer` with `amount == 0` & `transfer` event | Mandatory | `host_runner::run_behavioral_suite` | `MissingEventsToken` |
+| `SEP41-TRANSFER-SELF-03` | `transfer` with `from == to` preserves balance & emits event | Mandatory | `host_runner::run_behavioral_suite` | `MissingEventsToken` |
+| `SEP41-APPROVE-04` | `approve` sets allowance & emits `approve` event (`amount`, `live_until_ledger`) | Mandatory | `host_runner::run_behavioral_suite` | `MissingEventsToken` |
+| `SEP41-APPROVE-OVERWRITE-05` | `approve` overwrites (not adds); `amount == 0` allowed with past `live_until_ledger` | Mandatory | `host_runner::run_behavioral_suite` | — |
+| `SEP41-APPROVE-PAST-LEDGER-06` | `approve` with `amount > 0` and `live_until_ledger < current_ledger` fails | Mandatory | `host_runner::run_behavioral_suite` | `AcceptsPastApproveToken` |
+| `SEP41-APPROVE-NEGATIVE-07` | `approve` with `amount < 0` fails & preserves allowance | Mandatory | `host_runner::run_behavioral_suite` | — |
+| `SEP41-TRANSFER-FROM-08` | `transfer_from` updates balances, decrements allowance, preserves expiry, emits `transfer` event | Mandatory | `host_runner::run_behavioral_suite` | `WrongAllowanceMutationToken`, `MissingEventsToken` |
+| `SEP41-ALLOWANCE-BOUNDARY-09` | Exact boundary: valid at `ledger == live_until_ledger`; returns `0` & fails spend at `ledger == live_until_ledger + 1` | Mandatory | `host_runner::run_behavioral_suite`, `tests/state_machine_invariants_test.rs` | `DefectiveSep41Token` |
+| `SEP41-INSUFFICIENT-ALLOWANCE-10` | `transfer_from` exceeding allowance fails & preserves balances/allowance | Mandatory | `host_runner::run_behavioral_suite` | — |
+| `SEP41-BURN-11` | `burn` decrements balance & emits `burn` event | Mandatory | `host_runner::run_behavioral_suite` | `MissingEventsToken` |
+| `SEP41-BURN-FROM-12` | `burn_from` decrements balance & allowance, emits `burn` event | Mandatory | `host_runner::run_behavioral_suite` | `MissingEventsToken` |
+| `SEP41-NEGATIVE-AMOUNT-13` | Negative amounts rejected across `transfer`, `transfer_from`, `burn`, `burn_from` | Mandatory | `host_runner::run_behavioral_suite` | `NegativeAmountToken` |
+| `SEP41-INSUFFICIENT-BALANCE-14` | Over-balance `transfer`, `transfer_from`, `burn`, `burn_from` fail & preserve state | Mandatory | `host_runner::run_behavioral_suite` | — |
+| `SEP41-METADATA-15` | `decimals`, `name`, `symbol` return valid metadata | Mandatory | `host_runner::run_behavioral_suite` | — |
+| `SEP41-MUXED-TRANSFER-16` | `transfer` to `MuxedAddress` emits map event with `to_muxed_id` (or CAP-46-6 burn on SAC issuer) | Mandatory (v0.4.0+) | `host_runner::run_behavioral_suite_with_muxed` | `MissingEventsToken` |
+| `SEP41-AUTH-TRANSFER-01` | `transfer` enforces `from.require_auth()` (rejects missing auth & wrong signer) | Mandatory | `host_runner::run_auth_enforcement_suite` (no `mock_all_auths`) | `MissingAuthToken` |
+| `SEP41-AUTH-APPROVE-02` | `approve` enforces `from.require_auth()` | Mandatory | `host_runner::run_auth_enforcement_suite` (no `mock_all_auths`) | `MissingAuthToken` |
+| `SEP41-AUTH-TRANSFER-FROM-03` | `transfer_from` enforces `spender.require_auth()` (rejects owner signer) | Mandatory | `host_runner::run_auth_enforcement_suite` (no `mock_all_auths`) | `MissingAuthToken` |
+| `SEP41-AUTH-BURN-04` | `burn` enforces `from.require_auth()` | Mandatory | `host_runner::run_auth_enforcement_suite` (no `mock_all_auths`) | `MissingAuthToken` |
+| `SEP41-AUTH-BURN-FROM-05` | `burn_from` enforces `spender.require_auth()` | Mandatory | `host_runner::run_auth_enforcement_suite` (no `mock_all_auths`) | `MissingAuthToken` |
+| `SEP41-MINT-EVENT` | `mint` emits valid `mint` event | Conditional (when `mint` exists) | `sep41_events::tests::validates_real_sac_mint_and_clawback_events` | — |
+| `SEP41-CLAWBACK-EVENT` | `clawback` emits `clawback` event with NO concurrent `burn`/`transfer` | Conditional (when `clawback` exists) | `sep41_events::tests`, `sac_parity::run_against_custom_contract` | — |
+| `SEP41-EVENTS-DUAL-FORMAT` | Both single-value/vec and map event formats accepted | Mandatory (v0.5.0+) | `tests/falsifiable_tokens_test.rs::test_reference_tokens_pass_both_event_formats` | `WrongEventPayloadToken` |
+| `SEP41-WASM-SPEC` | `contractspecv0` XDR signatures + 10 exports + 5 live read probes | External WASM Scope | `wasm_loader::inspect_external_wasm_bytes`, `tests/cli_e2e_test.rs` | Malformed / missing-export WASMs |

@@ -9,7 +9,10 @@ fn test_event_emission_lifecycle() {
     assert_eq!(state.emitted_events.len(), 1);
     assert!(matches!(
         state.emitted_events[0].event,
-        TokenEventType::Transfer { amount: 100_000, .. }
+        TokenEventType::Transfer {
+            amount: 100_000,
+            ..
+        }
     ));
 
     TokenRunner::approve(&mut state, "ALICE", "SPENDER", 50_000, 2000, true).unwrap();

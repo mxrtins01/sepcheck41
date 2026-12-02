@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Build, Test, and Flagship Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with wasm32v1-none target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32v1-none
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run full test suite (unit, host, negative controls, auth, parity, invariants, CLI E2E)
+        run: cargo test --locked
+
+      - name: Run flagship verification script (includes real WASM build and negative parity exit check)
+        run: ./scripts/verify-all.sh
+
+      - name: Generate machine-readable flagship JSON and SARIF artifacts
+        run: |
+          REF_WASM="fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm"
+          cargo run -q --locked -- verify --wasm "$REF_WASM" --format json --out verify-report.json >/dev/null
+          cargo run -q --locked -- compare --format sarif --out compare.sarif.json >/dev/null
+
+      - name: Upload verification reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: sepcheck41-verification-reports
+          path: |
+            verify-report.json
+            compare.sarif.json
+          retention-days: 30

@@ -1,7 +1,10 @@
 # Rust build artifacts
 /target
-Cargo.lock
+fixtures/*/target
 **/*.rs.bk
+
+# Soroban test snapshots
+test_snapshots/
 
 # Environment & editor
 .DS_Store

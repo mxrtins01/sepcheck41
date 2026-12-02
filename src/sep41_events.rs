@@ -1,0 +1,477 @@
+use serde::{Deserialize, Serialize};
+use soroban_sdk::{
+    xdr::{ContractEvent, ContractEventBody, ContractId, Int128Parts, ScAddress, ScVal},
+    Address, Env, IntoVal, TryFromVal, Val,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventDataFormat {
+    SingleValueOrVec,
+    Map,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sep41EventKind {
+    Approve,
+    Transfer,
+    Burn,
+    Mint,
+    Clawback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParsedSep41Event {
+    pub kind: Sep41EventKind,
+    pub format: EventDataFormat,
+    pub amount: i128,
+    pub live_until_ledger: Option<u32>,
+    pub has_muxed_id: bool,
+    pub muxed_id_u64: Option<u64>,
+}
+
+fn scval_to_i128(val: &ScVal) -> Option<i128> {
+    match val {
+        ScVal::I128(Int128Parts { hi, lo }) => Some(((*hi as i128) << 64) | (*lo as u128 as i128)),
+        _ => None,
+    }
+}
+
+fn scval_to_u32(val: &ScVal) -> Option<u32> {
+    match val {
+        ScVal::U32(v) => Some(*v),
+        _ => None,
+    }
+}
+
+fn scval_is_symbol(val: &ScVal, expected: &str) -> bool {
+    match val {
+        ScVal::Symbol(sym) => sym.0.as_slice() == expected.as_bytes(),
+        _ => false,
+    }
+}
+
+fn map_lookup<'a>(entries: &'a [soroban_sdk::xdr::ScMapEntry], key: &str) -> Option<&'a ScVal> {
+    entries.iter().find_map(|entry| {
+        if scval_is_symbol(&entry.key, key) {
+            Some(&entry.val)
+        } else {
+            None
+        }
+    })
+}
+
+fn is_valid_muxed_id_val(val: &ScVal) -> (bool, Option<u64>) {
+    match val {
+        ScVal::Void => (false, None),
+        ScVal::U64(id) => (true, Some(*id)),
+        ScVal::String(_) | ScVal::Bytes(_) => (true, None),
+        _ => (false, None),
+    }
+}
+
+fn address_to_scval(env: &Env, addr: &Address) -> ScVal {
+    let val: Val = addr.into_val(env);
+    ScVal::try_from_val(env, &val).expect("Address converts to ScVal")
+}
+
+fn address_to_contract_id(env: &Env, contract_id: &Address) -> Option<ContractId> {
+    match address_to_scval(env, contract_id) {
+        ScVal::Address(ScAddress::Contract(cid)) => Some(cid),
+        _ => None,
+    }
+}
+
+/// Filter host events emitted by `contract_id` in the most recent invocation.
+pub fn contract_events_for(
+    env: &Env,
+    events: &[ContractEvent],
+    contract_id: &Address,
+) -> Vec<ContractEvent> {
+    let Some(target_hash) = address_to_contract_id(env, contract_id) else {
+        return Vec::new();
+    };
+    events
+        .iter()
+        .filter(|e| e.contract_id.as_ref() == Some(&target_hash))
+        .cloned()
+        .collect()
+}
+
+/// Validate and parse a SEP-41 `approve` event against SEP-41 v0.5.2.
+///
+/// Topics: `["approve", from: Address, spender: Address, ...]` (additional topics allowed)
+/// Data:
+/// - Vec format: `[amount: i128, live_until_ledger: u32]`
+/// - Map format: `{ amount: i128, live_until_ledger: u32, ... }`
+pub fn validate_approve_event(
+    env: &Env,
+    events: &[ContractEvent],
+    from: &Address,
+    spender: &Address,
+    expected_amount: i128,
+    expected_live_until: u32,
+) -> Result<ParsedSep41Event, String> {
+    let expected_from = address_to_scval(env, from);
+    let expected_spender = address_to_scval(env, spender);
+
+    let mut diagnostics = Vec::new();
+    for event in events {
+        let ContractEventBody::V0(v0) = &event.body;
+        let topics = v0.topics.as_slice();
+        if topics.len() < 3 || !scval_is_symbol(&topics[0], "approve") {
+            continue;
+        }
+        if topics[1] != expected_from || topics[2] != expected_spender {
+            diagnostics
+                .push("approve event topics had mismatched from/spender addresses".to_string());
+            continue;
+        }
+        match &v0.data {
+            ScVal::Vec(Some(vec)) => {
+                let slice = vec.as_slice();
+                if slice.len() < 2 {
+                    diagnostics.push(format!(
+                        "approve vec payload had {} elements, expected at least 2",
+                        slice.len()
+                    ));
+                    continue;
+                }
+                let amount = scval_to_i128(&slice[0]);
+                let live_until = scval_to_u32(&slice[1]);
+                if amount == Some(expected_amount) && live_until == Some(expected_live_until) {
+                    return Ok(ParsedSep41Event {
+                        kind: Sep41EventKind::Approve,
+                        format: EventDataFormat::SingleValueOrVec,
+                        amount: expected_amount,
+                        live_until_ledger: Some(expected_live_until),
+                        has_muxed_id: false,
+                        muxed_id_u64: None,
+                    });
+                }
+                diagnostics.push(format!(
+                    "approve vec payload mismatch: got amount={amount:?}, live_until={live_until:?}; expected amount={expected_amount}, live_until={expected_live_until}"
+                ));
+            }
+            ScVal::Map(Some(map)) => {
+                let entries = map.as_slice();
+                let amount = map_lookup(entries, "amount").and_then(scval_to_i128);
+                let live_until = map_lookup(entries, "live_until_ledger").and_then(scval_to_u32);
+                if amount == Some(expected_amount) && live_until == Some(expected_live_until) {
+                    return Ok(ParsedSep41Event {
+                        kind: Sep41EventKind::Approve,
+                        format: EventDataFormat::Map,
+                        amount: expected_amount,
+                        live_until_ledger: Some(expected_live_until),
+                        has_muxed_id: false,
+                        muxed_id_u64: None,
+                    });
+                }
+                diagnostics.push(format!(
+                    "approve map payload mismatch: got amount={amount:?}, live_until_ledger={live_until:?}; expected amount={expected_amount}, live_until_ledger={expected_live_until}"
+                ));
+            }
+            other => {
+                diagnostics.push(format!(
+                    "approve event had unsupported data shape: {other:?}"
+                ));
+            }
+        }
+    }
+
+    if diagnostics.is_empty() {
+        Err(format!(
+            "missing SEP-41 'approve' event (observed {} contract events)",
+            events.len()
+        ))
+    } else {
+        Err(diagnostics.join("; "))
+    }
+}
+
+/// Validate and parse a SEP-41 `transfer` event against SEP-41 v0.5.2.
+///
+/// Topics: `["transfer", from: Address, to: Address, ...]`
+/// Data:
+/// - Single-value format: `amount: i128`
+/// - Map format: `{ amount: i128, to_muxed_id?: u64 | String | BytesN<32> | Void, ... }`
+pub fn validate_transfer_event(
+    env: &Env,
+    events: &[ContractEvent],
+    from: &Address,
+    to: &Address,
+    expected_amount: i128,
+    expected_muxed_id: Option<u64>,
+) -> Result<ParsedSep41Event, String> {
+    let expected_from = address_to_scval(env, from);
+    let expected_to = address_to_scval(env, to);
+
+    let mut diagnostics = Vec::new();
+    for event in events {
+        let ContractEventBody::V0(v0) = &event.body;
+        let topics = v0.topics.as_slice();
+        if topics.len() < 3 || !scval_is_symbol(&topics[0], "transfer") {
+            continue;
+        }
+        if topics[1] != expected_from || topics[2] != expected_to {
+            diagnostics.push("transfer event topics had mismatched from/to addresses".to_string());
+            continue;
+        }
+        match &v0.data {
+            ScVal::I128(_) => {
+                let amount = scval_to_i128(&v0.data);
+                if expected_muxed_id.is_some() {
+                    diagnostics.push(
+                        "muxed transfer emitted single-value i128 payload instead of map with to_muxed_id"
+                            .to_string(),
+                    );
+                    continue;
+                }
+                if amount == Some(expected_amount) {
+                    return Ok(ParsedSep41Event {
+                        kind: Sep41EventKind::Transfer,
+                        format: EventDataFormat::SingleValueOrVec,
+                        amount: expected_amount,
+                        live_until_ledger: None,
+                        has_muxed_id: false,
+                        muxed_id_u64: None,
+                    });
+                }
+                diagnostics.push(format!(
+                    "transfer event amount mismatch: got {amount:?}, expected {expected_amount}"
+                ));
+            }
+            ScVal::Map(Some(map)) => {
+                let entries = map.as_slice();
+                let amount = map_lookup(entries, "amount").and_then(scval_to_i128);
+                let (has_muxed, muxed_u64) = map_lookup(entries, "to_muxed_id")
+                    .map(is_valid_muxed_id_val)
+                    .unwrap_or((false, None));
+                if amount != Some(expected_amount) {
+                    diagnostics.push(format!(
+                        "transfer map amount mismatch: got {amount:?}, expected {expected_amount}"
+                    ));
+                    continue;
+                }
+                if let Some(req_id) = expected_muxed_id {
+                    if muxed_u64 != Some(req_id) {
+                        diagnostics.push(format!(
+                            "transfer map to_muxed_id mismatch: got {muxed_u64:?}, expected Some({req_id})"
+                        ));
+                        continue;
+                    }
+                }
+                return Ok(ParsedSep41Event {
+                    kind: Sep41EventKind::Transfer,
+                    format: EventDataFormat::Map,
+                    amount: expected_amount,
+                    live_until_ledger: None,
+                    has_muxed_id: has_muxed,
+                    muxed_id_u64: muxed_u64,
+                });
+            }
+            other => {
+                diagnostics.push(format!(
+                    "transfer event had unsupported data shape: {other:?}"
+                ));
+            }
+        }
+    }
+
+    if diagnostics.is_empty() {
+        Err(format!(
+            "missing SEP-41 'transfer' event (observed {} contract events)",
+            events.len()
+        ))
+    } else {
+        Err(diagnostics.join("; "))
+    }
+}
+
+/// Validate and parse a SEP-41 `burn` event against SEP-41 v0.5.2.
+///
+/// Topics: `["burn", from: Address, ...]`
+/// Data: `amount: i128` OR `{ amount: i128, ... }`
+pub fn validate_burn_event(
+    env: &Env,
+    events: &[ContractEvent],
+    from: &Address,
+    expected_amount: i128,
+) -> Result<ParsedSep41Event, String> {
+    validate_single_address_amount_event(
+        env,
+        events,
+        "burn",
+        Sep41EventKind::Burn,
+        from,
+        expected_amount,
+    )
+}
+
+/// Validate and parse a SEP-41 `mint` event against SEP-41 v0.5.2.
+///
+/// Topics: `["mint", to: Address, ...]`
+/// Data: `amount: i128` OR `{ amount: i128, to_muxed_id?: ..., ... }`
+pub fn validate_mint_event(
+    env: &Env,
+    events: &[ContractEvent],
+    to: &Address,
+    expected_amount: i128,
+) -> Result<ParsedSep41Event, String> {
+    validate_single_address_amount_event(
+        env,
+        events,
+        "mint",
+        Sep41EventKind::Mint,
+        to,
+        expected_amount,
+    )
+}
+
+/// Validate and parse a SEP-41 `clawback` event against SEP-41 v0.5.2.
+///
+/// Topics: `["clawback", from: Address, ...]`
+/// Data: `amount: i128` OR `{ amount: i128, ... }`
+/// SEP-41 v0.4.1+: No separate `burn` or `transfer` event may be emitted alongside `clawback`.
+pub fn validate_clawback_event(
+    env: &Env,
+    events: &[ContractEvent],
+    from: &Address,
+    expected_amount: i128,
+) -> Result<ParsedSep41Event, String> {
+    for event in events {
+        let ContractEventBody::V0(v0) = &event.body;
+        if let Some(first) = v0.topics.as_slice().first() {
+            if scval_is_symbol(first, "burn") || scval_is_symbol(first, "transfer") {
+                return Err(
+                    "SEP-41 violation: clawback emitted a concurrent 'burn' or 'transfer' event"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    validate_single_address_amount_event(
+        env,
+        events,
+        "clawback",
+        Sep41EventKind::Clawback,
+        from,
+        expected_amount,
+    )
+}
+
+fn validate_single_address_amount_event(
+    env: &Env,
+    events: &[ContractEvent],
+    topic_name: &str,
+    kind: Sep41EventKind,
+    addr: &Address,
+    expected_amount: i128,
+) -> Result<ParsedSep41Event, String> {
+    let expected_addr = address_to_scval(env, addr);
+    let mut diagnostics = Vec::new();
+
+    for event in events {
+        let ContractEventBody::V0(v0) = &event.body;
+        let topics = v0.topics.as_slice();
+        if topics.len() < 2 || !scval_is_symbol(&topics[0], topic_name) {
+            continue;
+        }
+        if topics[1] != expected_addr {
+            diagnostics.push(format!("{topic_name} event topic address mismatch"));
+            continue;
+        }
+        match &v0.data {
+            ScVal::I128(_) => {
+                let amount = scval_to_i128(&v0.data);
+                if amount == Some(expected_amount) {
+                    return Ok(ParsedSep41Event {
+                        kind,
+                        format: EventDataFormat::SingleValueOrVec,
+                        amount: expected_amount,
+                        live_until_ledger: None,
+                        has_muxed_id: false,
+                        muxed_id_u64: None,
+                    });
+                }
+                diagnostics.push(format!(
+                    "{topic_name} event amount mismatch: got {amount:?}, expected {expected_amount}"
+                ));
+            }
+            ScVal::Map(Some(map)) => {
+                let entries = map.as_slice();
+                let amount = map_lookup(entries, "amount").and_then(scval_to_i128);
+                let (has_muxed, muxed_u64) = map_lookup(entries, "to_muxed_id")
+                    .map(is_valid_muxed_id_val)
+                    .unwrap_or((false, None));
+                if amount == Some(expected_amount) {
+                    return Ok(ParsedSep41Event {
+                        kind,
+                        format: EventDataFormat::Map,
+                        amount: expected_amount,
+                        live_until_ledger: None,
+                        has_muxed_id: has_muxed,
+                        muxed_id_u64: muxed_u64,
+                    });
+                }
+                diagnostics.push(format!(
+                    "{topic_name} map amount mismatch: got {amount:?}, expected {expected_amount}"
+                ));
+            }
+            other => {
+                diagnostics.push(format!(
+                    "{topic_name} event had unsupported data shape: {other:?}"
+                ));
+            }
+        }
+    }
+
+    if diagnostics.is_empty() {
+        Err(format!(
+            "missing SEP-41 '{topic_name}' event (observed {} contract events)",
+            events.len()
+        ))
+    } else {
+        Err(diagnostics.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{
+        testutils::{Address as _, Events},
+        token::StellarAssetClient,
+        Env,
+    };
+
+    #[test]
+    fn validates_real_sac_mint_and_clawback_events() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let issuer = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(issuer);
+        sac.issuer()
+            .set_flag(soroban_sdk::testutils::IssuerFlags::RevocableFlag);
+        sac.issuer()
+            .set_flag(soroban_sdk::testutils::IssuerFlags::ClawbackEnabledFlag);
+        let token_id = sac.address();
+        let admin = StellarAssetClient::new(&env, &token_id);
+        let alice = Address::generate(&env);
+
+        admin.mint(&alice, &500);
+        let mint_events = contract_events_for(&env, env.events().all().events(), &token_id);
+        let parsed_mint = validate_mint_event(&env, &mint_events, &alice, 500)
+            .expect("SAC mint must emit valid SEP-41 mint event");
+        assert_eq!(parsed_mint.kind, Sep41EventKind::Mint);
+        assert_eq!(parsed_mint.amount, 500);
+
+        admin.clawback(&alice, &120);
+        let claw_events = contract_events_for(&env, env.events().all().events(), &token_id);
+        let parsed_claw = validate_clawback_event(&env, &claw_events, &alice, 120)
+            .expect("SAC clawback must emit valid SEP-41 clawback event without burn/transfer");
+        assert_eq!(parsed_claw.kind, Sep41EventKind::Clawback);
+        assert_eq!(parsed_claw.amount, 120);
+    }
+}

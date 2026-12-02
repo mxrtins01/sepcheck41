@@ -1,4 +1,7 @@
-use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, String};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, Address, Env, IntoVal, Map, MuxedAddress, String, Symbol,
+    Val,
+};
 
 #[contracttype]
 #[derive(Clone)]
@@ -14,194 +17,428 @@ pub struct RefAllowance {
     pub expiration_ledger: u32,
 }
 
-/// Minimal conforming SEP-41 reference token contract for host conformance testing.
-#[contract]
-pub struct ReferenceSep41Token;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenBehavior {
+    /// Conformant SEP-41 v0.5.2 reference emitting single-value/vec event payloads (and map for muxed transfers).
+    Reference,
+    /// Conformant SEP-41 v0.5.2 reference emitting map event payloads for all events.
+    ReferenceMapEvents,
+    /// Isolated defect: ignores allowance `live_until_ledger` expiration.
+    IgnoreAllowanceExpiry,
+    /// Isolated defect: emits no SEP-41 events.
+    MissingEvents,
+    /// Isolated defect: emits `amount + 1` in `transfer` event data.
+    WrongTransferEventAmount,
+    /// Isolated defect: omits `require_auth()` checks.
+    MissingAuth,
+    /// Isolated defect: accepts negative amounts in `transfer`.
+    AcceptNegativeTransferAmount,
+    /// Isolated defect: credits recipient with `amount - 1` instead of `amount` on `transfer`.
+    WrongBalanceMutation,
+    /// Isolated defect: fails to decrement allowance in `transfer_from`.
+    WrongAllowanceMutation,
+    /// Isolated defect: accepts `approve` with `amount > 0` and `live_until_ledger < current_ledger`.
+    AcceptPastApproveExpiry,
+}
 
-#[contractimpl]
-impl ReferenceSep41Token {
-    pub fn mint(env: Env, to: Address, amount: i128) {
-        let cur = Self::balance(env.clone(), to.clone());
-        env.storage().persistent().set(&RefKey::Bal(to), &(cur + amount));
+#[allow(deprecated)]
+fn emit_transfer(
+    env: &Env,
+    mode: TokenBehavior,
+    from: &Address,
+    to: &Address,
+    to_muxed_id: Option<u64>,
+    amount: i128,
+) {
+    if mode == TokenBehavior::MissingEvents {
+        return;
     }
-
-    pub fn balance(env: Env, id: Address) -> i128 {
-        env.storage().persistent().get(&RefKey::Bal(id)).unwrap_or(0)
-    }
-
-    pub fn allowance(env: Env, from: Address, spender: Address) -> i128 {
-        match env.storage().persistent().get::<_, RefAllowance>(&RefKey::Allow(from, spender)) {
-            Some(a) if a.expiration_ledger >= env.ledger().sequence() => a.amount,
-            _ => 0,
+    let event_amount = if mode == TokenBehavior::WrongTransferEventAmount {
+        amount + 1
+    } else {
+        amount
+    };
+    let topics = (Symbol::new(env, "transfer"), from.clone(), to.clone());
+    if mode == TokenBehavior::ReferenceMapEvents || to_muxed_id.is_some() {
+        let mut map: Map<Symbol, Val> = Map::new(env);
+        map.set(Symbol::new(env, "amount"), event_amount.into_val(env));
+        if let Some(id) = to_muxed_id {
+            map.set(Symbol::new(env, "to_muxed_id"), id.into_val(env));
         }
+        env.events().publish(topics, map);
+    } else {
+        env.events().publish(topics, event_amount);
     }
+}
 
-    pub fn approve(env: Env, from: Address, spender: Address, amount: i128, expiration_ledger: u32) {
+#[allow(deprecated)]
+fn emit_approve(
+    env: &Env,
+    mode: TokenBehavior,
+    from: &Address,
+    spender: &Address,
+    amount: i128,
+    live_until_ledger: u32,
+) {
+    if mode == TokenBehavior::MissingEvents {
+        return;
+    }
+    let topics = (Symbol::new(env, "approve"), from.clone(), spender.clone());
+    if mode == TokenBehavior::ReferenceMapEvents {
+        let mut map: Map<Symbol, Val> = Map::new(env);
+        map.set(Symbol::new(env, "amount"), amount.into_val(env));
+        map.set(
+            Symbol::new(env, "live_until_ledger"),
+            live_until_ledger.into_val(env),
+        );
+        env.events().publish(topics, map);
+    } else {
+        env.events().publish(topics, (amount, live_until_ledger));
+    }
+}
+
+#[allow(deprecated)]
+fn emit_burn(env: &Env, mode: TokenBehavior, from: &Address, amount: i128) {
+    if mode == TokenBehavior::MissingEvents {
+        return;
+    }
+    let topics = (Symbol::new(env, "burn"), from.clone());
+    if mode == TokenBehavior::ReferenceMapEvents {
+        let mut map: Map<Symbol, Val> = Map::new(env);
+        map.set(Symbol::new(env, "amount"), amount.into_val(env));
+        env.events().publish(topics, map);
+    } else {
+        env.events().publish(topics, amount);
+    }
+}
+
+#[allow(deprecated)]
+fn emit_mint(env: &Env, mode: TokenBehavior, to: &Address, amount: i128) {
+    if mode == TokenBehavior::MissingEvents {
+        return;
+    }
+    let topics = (Symbol::new(env, "mint"), to.clone());
+    if mode == TokenBehavior::ReferenceMapEvents {
+        let mut map: Map<Symbol, Val> = Map::new(env);
+        map.set(Symbol::new(env, "amount"), amount.into_val(env));
+        env.events().publish(topics, map);
+    } else {
+        env.events().publish(topics, amount);
+    }
+}
+
+fn core_balance(env: &Env, id: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&RefKey::Bal(id.clone()))
+        .unwrap_or(0)
+}
+
+fn core_mint(env: &Env, mode: TokenBehavior, to: Address, amount: i128) {
+    assert!(amount >= 0, "negative amount");
+    let cur = core_balance(env, &to);
+    env.storage()
+        .persistent()
+        .set(&RefKey::Bal(to.clone()), &(cur + amount));
+    emit_mint(env, mode, &to, amount);
+}
+
+fn core_allowance(env: &Env, mode: TokenBehavior, from: Address, spender: Address) -> i128 {
+    match env
+        .storage()
+        .persistent()
+        .get::<_, RefAllowance>(&RefKey::Allow(from, spender))
+    {
+        Some(a) if mode == TokenBehavior::IgnoreAllowanceExpiry => a.amount,
+        Some(a) if a.expiration_ledger >= env.ledger().sequence() => a.amount,
+        _ => 0,
+    }
+}
+
+fn core_approve(
+    env: &Env,
+    mode: TokenBehavior,
+    from: Address,
+    spender: Address,
+    amount: i128,
+    live_until_ledger: u32,
+) {
+    if mode != TokenBehavior::MissingAuth {
         from.require_auth();
-        env.storage().persistent().set(
-            &RefKey::Allow(from, spender),
-            &RefAllowance {
-                amount,
-                expiration_ledger,
-            },
+    }
+    assert!(amount >= 0, "negative amount");
+    if mode != TokenBehavior::AcceptPastApproveExpiry {
+        assert!(
+            amount == 0 || live_until_ledger >= env.ledger().sequence(),
+            "live_until_ledger less than current ledger"
         );
     }
+    env.storage().persistent().set(
+        &RefKey::Allow(from.clone(), spender.clone()),
+        &RefAllowance {
+            amount,
+            expiration_ledger: live_until_ledger,
+        },
+    );
+    emit_approve(env, mode, &from, &spender, amount, live_until_ledger);
+}
 
-    pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
+fn core_transfer(env: &Env, mode: TokenBehavior, from: Address, to: MuxedAddress, amount: i128) {
+    if mode != TokenBehavior::MissingAuth {
         from.require_auth();
-        assert!(amount >= 0, "negative amount");
-        let fb = Self::balance(env.clone(), from.clone());
-        assert!(fb >= amount, "insufficient balance");
-        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
-        let tb = Self::balance(env.clone(), to.clone());
-        env.storage().persistent().set(&RefKey::Bal(to), &(tb + amount));
     }
+    if mode != TokenBehavior::AcceptNegativeTransferAmount {
+        assert!(amount >= 0, "negative amount");
+    }
+    let fb = core_balance(env, &from);
+    assert!(fb >= amount, "insufficient balance");
+    let to_addr = to.address();
+    let to_muxed_id = to.id();
 
-    pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128) {
+    env.storage()
+        .persistent()
+        .set(&RefKey::Bal(from.clone()), &(fb - amount));
+    let tb = core_balance(env, &to_addr);
+    let credit = if mode == TokenBehavior::WrongBalanceMutation && amount > 0 {
+        amount - 1
+    } else {
+        amount
+    };
+    env.storage()
+        .persistent()
+        .set(&RefKey::Bal(to_addr.clone()), &(tb + credit));
+    emit_transfer(env, mode, &from, &to_addr, to_muxed_id, amount);
+}
+
+fn core_transfer_from(
+    env: &Env,
+    mode: TokenBehavior,
+    spender: Address,
+    from: Address,
+    to: Address,
+    amount: i128,
+) {
+    if mode != TokenBehavior::MissingAuth {
         spender.require_auth();
-        let allowed = Self::allowance(env.clone(), from.clone(), spender.clone());
-        assert!(allowed >= amount, "insufficient allowance");
+    }
+    assert!(amount >= 0, "negative amount");
+    let allowed = core_allowance(env, mode, from.clone(), spender.clone());
+    assert!(allowed >= amount, "insufficient allowance");
+
+    if amount > 0 && mode != TokenBehavior::WrongAllowanceMutation {
         let entry: RefAllowance = env
             .storage()
             .persistent()
             .get(&RefKey::Allow(from.clone(), spender.clone()))
             .unwrap();
         env.storage().persistent().set(
-            &RefKey::Allow(from.clone(), spender),
+            &RefKey::Allow(from.clone(), spender.clone()),
             &RefAllowance {
                 amount: allowed - amount,
                 expiration_ledger: entry.expiration_ledger,
             },
         );
-        let fb = Self::balance(env.clone(), from.clone());
-        assert!(fb >= amount, "insufficient balance");
-        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
-        let tb = Self::balance(env.clone(), to.clone());
-        env.storage().persistent().set(&RefKey::Bal(to), &(tb + amount));
     }
 
-    pub fn burn(env: Env, from: Address, amount: i128) {
+    let fb = core_balance(env, &from);
+    assert!(fb >= amount, "insufficient balance");
+    env.storage()
+        .persistent()
+        .set(&RefKey::Bal(from.clone()), &(fb - amount));
+    let tb = core_balance(env, &to);
+    env.storage()
+        .persistent()
+        .set(&RefKey::Bal(to.clone()), &(tb + amount));
+    emit_transfer(env, mode, &from, &to, None, amount);
+}
+
+fn core_burn(env: &Env, mode: TokenBehavior, from: Address, amount: i128) {
+    if mode != TokenBehavior::MissingAuth {
         from.require_auth();
-        assert!(amount >= 0, "negative amount");
-        let fb = Self::balance(env.clone(), from.clone());
-        assert!(fb >= amount, "insufficient balance");
-        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
     }
+    assert!(amount >= 0, "negative amount");
+    let fb = core_balance(env, &from);
+    assert!(fb >= amount, "insufficient balance");
+    env.storage()
+        .persistent()
+        .set(&RefKey::Bal(from.clone()), &(fb - amount));
+    emit_burn(env, mode, &from, amount);
+}
 
-    pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128) {
+fn core_burn_from(env: &Env, mode: TokenBehavior, spender: Address, from: Address, amount: i128) {
+    if mode != TokenBehavior::MissingAuth {
         spender.require_auth();
-        assert!(amount >= 0, "negative amount");
-        let allowed = Self::allowance(env.clone(), from.clone(), spender.clone());
-        assert!(allowed >= amount, "insufficient allowance");
+    }
+    assert!(amount >= 0, "negative amount");
+    let allowed = core_allowance(env, mode, from.clone(), spender.clone());
+    assert!(allowed >= amount, "insufficient allowance");
+
+    if amount > 0 {
         let entry: RefAllowance = env
             .storage()
             .persistent()
             .get(&RefKey::Allow(from.clone(), spender.clone()))
             .unwrap();
         env.storage().persistent().set(
-            &RefKey::Allow(from.clone(), spender),
+            &RefKey::Allow(from.clone(), spender.clone()),
             &RefAllowance {
                 amount: allowed - amount,
                 expiration_ledger: entry.expiration_ledger,
             },
         );
-        let fb = Self::balance(env.clone(), from.clone());
-        assert!(fb >= amount, "insufficient balance");
-        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
     }
 
-    pub fn decimals(_env: Env) -> u32 {
-        7
-    }
-
-    pub fn name(env: Env) -> String {
-        String::from_str(&env, "Reference SEP-41")
-    }
-
-    pub fn symbol(env: Env) -> String {
-        String::from_str(&env, "REF")
-    }
+    let fb = core_balance(env, &from);
+    assert!(fb >= amount, "insufficient balance");
+    env.storage()
+        .persistent()
+        .set(&RefKey::Bal(from.clone()), &(fb - amount));
+    emit_burn(env, mode, &from, amount);
 }
 
-/// Intentionally defective SEP-41 token that ignores allowance expiration_ledger,
-/// proving the host conformance runner detects real behavioral non-conformance.
-#[contract]
-pub struct DefectiveSep41Token;
+macro_rules! define_fixture_token {
+    ($doc:literal, $struct_name:ident, $behavior:expr, $name:literal, $symbol:literal) => {
+        #[doc = $doc]
+        #[contract]
+        pub struct $struct_name;
 
-#[contractimpl]
-impl DefectiveSep41Token {
-    pub fn mint(env: Env, to: Address, amount: i128) {
-        let cur = Self::balance(env.clone(), to.clone());
-        env.storage().persistent().set(&RefKey::Bal(to), &(cur + amount));
-    }
+        #[contractimpl]
+        impl $struct_name {
+            pub fn mint(env: Env, to: Address, amount: i128) {
+                core_mint(&env, $behavior, to, amount);
+            }
 
-    pub fn balance(env: Env, id: Address) -> i128 {
-        env.storage().persistent().get(&RefKey::Bal(id)).unwrap_or(0)
-    }
+            pub fn balance(env: Env, id: Address) -> i128 {
+                core_balance(&env, &id)
+            }
 
-    // BUG: Ignores expiration_ledger!
-    pub fn allowance(env: Env, from: Address, spender: Address) -> i128 {
-        env.storage()
-            .persistent()
-            .get::<_, RefAllowance>(&RefKey::Allow(from, spender))
-            .map(|a| a.amount)
-            .unwrap_or(0)
-    }
+            pub fn allowance(env: Env, from: Address, spender: Address) -> i128 {
+                core_allowance(&env, $behavior, from, spender)
+            }
 
-    pub fn approve(env: Env, from: Address, spender: Address, amount: i128, expiration_ledger: u32) {
-        from.require_auth();
-        env.storage().persistent().set(
-            &RefKey::Allow(from, spender),
-            &RefAllowance {
-                amount,
-                expiration_ledger,
-            },
-        );
-    }
+            pub fn approve(
+                env: Env,
+                from: Address,
+                spender: Address,
+                amount: i128,
+                live_until_ledger: u32,
+            ) {
+                core_approve(&env, $behavior, from, spender, amount, live_until_ledger);
+            }
 
-    pub fn transfer(env: Env, from: Address, to: Address, amount: i128) {
-        from.require_auth();
-        let fb = Self::balance(env.clone(), from.clone());
-        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
-        let tb = Self::balance(env.clone(), to.clone());
-        env.storage().persistent().set(&RefKey::Bal(to), &(tb + amount));
-    }
+            pub fn transfer(env: Env, from: Address, to: MuxedAddress, amount: i128) {
+                core_transfer(&env, $behavior, from, to, amount);
+            }
 
-    pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128) {
-        spender.require_auth();
-        let entry: RefAllowance = env
-            .storage()
-            .persistent()
-            .get(&RefKey::Allow(from.clone(), spender.clone()))
-            .unwrap();
-        env.storage().persistent().set(
-            &RefKey::Allow(from.clone(), spender),
-            &RefAllowance {
-                amount: entry.amount - amount,
-                expiration_ledger: entry.expiration_ledger,
-            },
-        );
-        let fb = Self::balance(env.clone(), from.clone());
-        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
-        let tb = Self::balance(env.clone(), to.clone());
-        env.storage().persistent().set(&RefKey::Bal(to), &(tb + amount));
-    }
+            pub fn transfer_from(
+                env: Env,
+                spender: Address,
+                from: Address,
+                to: Address,
+                amount: i128,
+            ) {
+                core_transfer_from(&env, $behavior, spender, from, to, amount);
+            }
 
-    pub fn burn(env: Env, from: Address, amount: i128) {
-        from.require_auth();
-        let fb = Self::balance(env.clone(), from.clone());
-        env.storage().persistent().set(&RefKey::Bal(from), &(fb - amount));
-    }
+            pub fn burn(env: Env, from: Address, amount: i128) {
+                core_burn(&env, $behavior, from, amount);
+            }
 
-    pub fn decimals(_env: Env) -> u32 {
-        7
-    }
+            pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128) {
+                core_burn_from(&env, $behavior, spender, from, amount);
+            }
 
-    pub fn name(env: Env) -> String {
-        String::from_str(&env, "Defective SEP-41")
-    }
+            pub fn decimals(_env: Env) -> u32 {
+                7
+            }
 
-    pub fn symbol(env: Env) -> String {
-        String::from_str(&env, "BUG")
-    }
+            pub fn name(env: Env) -> String {
+                String::from_str(&env, $name)
+            }
+
+            pub fn symbol(env: Env) -> String {
+                String::from_str(&env, $symbol)
+            }
+        }
+    };
 }
+
+define_fixture_token!(
+    "Conformant SEP-41 v0.5.2 reference token (single-value/vec event payloads, map for muxed transfers).",
+    ReferenceSep41Token,
+    TokenBehavior::Reference,
+    "Reference SEP-41",
+    "REF"
+);
+
+define_fixture_token!(
+    "Conformant SEP-41 v0.5.2 reference token emitting map-format event payloads for all events.",
+    MapEventsReferenceToken,
+    TokenBehavior::ReferenceMapEvents,
+    "Reference Map SEP-41",
+    "REFM"
+);
+
+define_fixture_token!(
+    "Isolated defect: ignores allowance `live_until_ledger` expiration.",
+    DefectiveSep41Token,
+    TokenBehavior::IgnoreAllowanceExpiry,
+    "Defective Expiry SEP-41",
+    "BUGEXP"
+);
+
+define_fixture_token!(
+    "Isolated defect: omits all SEP-41 event emissions.",
+    MissingEventsToken,
+    TokenBehavior::MissingEvents,
+    "Missing Events SEP-41",
+    "BUGEVT"
+);
+
+define_fixture_token!(
+    "Isolated defect: emits `amount + 1` in transfer event payloads.",
+    WrongEventPayloadToken,
+    TokenBehavior::WrongTransferEventAmount,
+    "Wrong Event Payload SEP-41",
+    "BUGPAY"
+);
+
+define_fixture_token!(
+    "Isolated defect: omits `require_auth()` authorization checks.",
+    MissingAuthToken,
+    TokenBehavior::MissingAuth,
+    "Missing Auth SEP-41",
+    "BUGAUTH"
+);
+
+define_fixture_token!(
+    "Isolated defect: accepts negative transfer amounts.",
+    NegativeAmountToken,
+    TokenBehavior::AcceptNegativeTransferAmount,
+    "Negative Amount SEP-41",
+    "BUGNEG"
+);
+
+define_fixture_token!(
+    "Isolated defect: credits recipient `amount - 1` instead of `amount` on transfer.",
+    WrongBalanceMutationToken,
+    TokenBehavior::WrongBalanceMutation,
+    "Wrong Balance SEP-41",
+    "BUGBAL"
+);
+
+define_fixture_token!(
+    "Isolated defect: fails to decrement allowance during `transfer_from`.",
+    WrongAllowanceMutationToken,
+    TokenBehavior::WrongAllowanceMutation,
+    "Wrong Allowance SEP-41",
+    "BUGALW"
+);
+
+define_fixture_token!(
+    "Isolated defect: accepts `approve` with `amount > 0` and `live_until_ledger < current_ledger`.",
+    AcceptsPastApproveToken,
+    TokenBehavior::AcceptPastApproveExpiry,
+    "Past Approve SEP-41",
+    "BUGPST"
+);
