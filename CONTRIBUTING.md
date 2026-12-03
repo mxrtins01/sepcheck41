@@ -4,7 +4,7 @@ Thank you for your interest in improving SEP-41 behavioral conformance testing f
 
 ## Prerequisites
 
-- Rust 1.85+ (tested on `rustc 1.95.0`)
+- Rust 1.95.0 and Stellar CLI 28.1.0 for the verification script
 - WebAssembly target for compiling the reference WASM fixture:
   ```bash
   rustup target add wasm32v1-none
@@ -40,7 +40,7 @@ cargo test --locked
 3. **Additional External Token Validation Targets:** Validate unmodified upstream WASM builds of Soroswap LP tokens, Blend pool tokens, and OpenZeppelin pausable/capped SEP-41 variants.
 4. **Property-Based Host Fuzzing:** Add `proptest` state-machine generators over Soroban host sequences to fuzz balance conservation, allowance expiry, and auth invariants.
 5. **Custom-Account & Signature Auth Testing:** Extend `auth` beyond source-account `MockAuth` to custom smart-account `__check_auth` contracts and multi-signer sub-invocations.
-6. **CAP-0067 / Additional Topic Interoperability Checks:** Validate optional extra event topics (such as SAC classic asset string topics) and extra map keys without false positives or false negatives.
+6. **CAP-0067 / Additional Topic Interoperability Checks:** Add fixture coverage for CAP-0067-specific optional topic contents and legacy SAC memo encodings. The current validator accepts extra topics and symbol-keyed map entries.
 7. **Deterministic JSON Schema & GitHub Code Scanning SARIF Annotations:** Publish a versioned JSON Schema for `verify` / `sac` / `wasm` reports and add line/artifact location metadata to SARIF outputs.
 
 ## License

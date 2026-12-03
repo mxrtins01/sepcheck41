@@ -112,7 +112,7 @@ pub fn classify_parity_entry(
             }
         }
         ParityExpectation::MustMatchBothReject => {
-            if sac.is_rejected() && custom.is_rejected() {
+            if sac.is_rejected() && sac == custom {
                 ParityStatus::Match
             } else {
                 ParityStatus::UnexpectedDivergence
@@ -196,6 +196,9 @@ impl SacParityMatrix {
 /// unexpected divergences.
 pub struct SacParityRunner;
 
+const SAC_ALLOWANCE_ERROR: u32 = 9;
+const SAC_BALANCE_DEAUTHORIZED: u32 = 11;
+
 impl SacParityRunner {
     /// Run the parity matrix against SAC v2 and the conforming `ReferenceSep41Token`.
     pub fn run_real_sac_parity_matrix() -> SacParityMatrix {
@@ -252,12 +255,18 @@ impl SacParityRunner {
 
         // 1. Standard SEP-41 transfer executed on BOTH SAC and Custom token
         let sac_tx = match sac_token.try_transfer(user_a, &user_b, &100) {
-            Ok(_) if sac_token.balance(&user_b) == 100 => ParityExecutionOutcome::Succeeded,
+            Ok(Ok(())) if sac_token.balance(user_a) == 400 && sac_token.balance(&user_b) == 100 => {
+                ParityExecutionOutcome::Succeeded
+            }
             Ok(_) => ParityExecutionOutcome::Rejected("unexpected post-transfer balance".into()),
             Err(e) => ParityExecutionOutcome::Rejected(format!("{e:?}")),
         };
         let custom_tx = match custom_token.try_transfer(user_a, &user_b, &100) {
-            Ok(_) if custom_token.balance(&user_b) == 100 => ParityExecutionOutcome::Succeeded,
+            Ok(Ok(()))
+                if custom_token.balance(user_a) == 400 && custom_token.balance(&user_b) == 100 =>
+            {
+                ParityExecutionOutcome::Succeeded
+            }
             Ok(_) => ParityExecutionOutcome::Rejected("unexpected post-transfer balance".into()),
             Err(e) => ParityExecutionOutcome::Rejected(format!("{e:?}")),
         };
@@ -272,12 +281,27 @@ impl SacParityRunner {
         // 2. Trustline deauthorization: SAC revokes user_a trustline; custom SEP-41 has no trustline freeze
         sac_admin.set_authorized(user_a, &false);
         let sac_deauth = match sac_token.try_transfer(user_a, &user_b, &50) {
-            Ok(_) => ParityExecutionOutcome::Succeeded,
-            Err(e) => ParityExecutionOutcome::Rejected(format!("{e:?}")),
+            Err(Ok(error))
+                if error == soroban_sdk::Error::from_contract_error(SAC_BALANCE_DEAUTHORIZED)
+                    && !sac_admin.authorized(user_a)
+                    && sac_token.balance(user_a) == 400
+                    && sac_token.balance(&user_b) == 100 =>
+            {
+                ParityExecutionOutcome::Rejected(format!("{error:?}"))
+            }
+            result => ParityExecutionOutcome::ExecutionError(format!(
+                "unexpected deauthorization result or balances: {result:?}"
+            )),
         };
         let custom_deauth = match custom_token.try_transfer(user_a, &user_b, &50) {
-            Ok(_) => ParityExecutionOutcome::Succeeded,
-            Err(e) => ParityExecutionOutcome::Rejected(format!("{e:?}")),
+            Ok(Ok(()))
+                if custom_token.balance(user_a) == 350 && custom_token.balance(&user_b) == 150 =>
+            {
+                ParityExecutionOutcome::Succeeded
+            }
+            result => ParityExecutionOutcome::ExecutionError(format!(
+                "unexpected custom transfer result or balances: {result:?}"
+            )),
         };
         entries.push(SacParityEntry::evaluate(
             "deauthorized_trustline_transfer",
@@ -291,22 +315,35 @@ impl SacParityRunner {
         // 3. Issuer clawback: SAC executes clawback and emits SEP-41 clawback event without burn/transfer
         let pre_sac_b = sac_token.balance(&user_b);
         let sac_claw = match sac_admin.try_clawback(&user_b, &40) {
-            Ok(_) => {
+            Ok(Ok(())) => {
                 let events = contract_events_for(env, env.events().all().events(), &sac_id);
                 if sac_token.balance(&user_b) != pre_sac_b - 40 {
                     ParityExecutionOutcome::Rejected("clawback balance mismatch".into())
                 } else {
                     match validate_clawback_event(env, &events, &user_b, 40) {
                         Ok(_) => ParityExecutionOutcome::Succeeded,
-                        Err(reason) => ParityExecutionOutcome::Rejected(reason),
+                        Err(reason) => ParityExecutionOutcome::Rejected(reason.to_string()),
                     }
                 }
             }
-            Err(e) => ParityExecutionOutcome::Rejected(format!("{e:?}")),
+            result => ParityExecutionOutcome::ExecutionError(format!(
+                "unexpected SAC clawback result: {result:?}"
+            )),
         };
         let custom_claw = match custom_as_sac_admin.try_clawback(&user_b, &40) {
-            Ok(_) => ParityExecutionOutcome::Succeeded,
-            Err(e) => ParityExecutionOutcome::Rejected(format!("{e:?}")),
+            Err(Ok(error))
+                if error
+                    == soroban_sdk::Error::from_type_and_code(
+                        soroban_sdk::xdr::ScErrorType::Context,
+                        soroban_sdk::xdr::ScErrorCode::InvalidAction,
+                    )
+                    && custom_token.balance(&user_b) == 150 =>
+            {
+                ParityExecutionOutcome::Rejected(format!("{error:?}"))
+            }
+            result => ParityExecutionOutcome::ExecutionError(format!(
+                "unexpected custom clawback result or balance: {result:?}"
+            )),
         };
         entries.push(SacParityEntry::evaluate(
             "issuer_clawback",
@@ -317,42 +354,104 @@ impl SacParityRunner {
         ));
 
         // 4. Allowance expiration enforcement executed on BOTH
-        let exp = env.ledger().sequence() + 20;
-        let _ = sac_token.try_approve(user_a, &spender, &100, &exp);
-        let _ = custom_token.try_approve(user_a, &spender, &100, &exp);
-        env.ledger().with_mut(|l| l.sequence_number = exp + 1);
-
-        let sac_exp = if sac_token.allowance(user_a, &spender) == 0
-            && sac_token
-                .try_transfer_from(&spender, user_a, &user_b, &10)
-                .is_err()
-        {
-            ParityExecutionOutcome::Succeeded
-        } else {
-            ParityExecutionOutcome::Rejected("SAC failed to expire allowance".into())
-        };
-        let custom_exp = if custom_token.allowance(user_a, &spender) == 0
-            && custom_token
-                .try_transfer_from(&spender, user_a, &user_b, &10)
-                .is_err()
-        {
-            ParityExecutionOutcome::Succeeded
-        } else {
-            ParityExecutionOutcome::Rejected(
-                "custom token failed to reject expired allowance".into(),
-            )
-        };
+        let [sac_exp, custom_exp] =
+            expiry_outcomes(env, [&sac_token, &custom_token], user_a, &user_b, &spender);
         entries.push(SacParityEntry::evaluate(
             "allowance_expiry_enforcement",
             sac_exp,
             custom_exp,
             ParityExpectation::MustMatchBothSucceed,
-            "both SAC v2 and custom SEP-41 token return 0 allowance and reject transfer_from after expiration ledger",
+            "Allowance must be 100 through the expiration ledger and zero on the next ledger. Rejected spending must preserve balances.",
         ));
 
         SacParityMatrix {
             custom_target: custom_target.to_string(),
             entries,
+        }
+    }
+}
+
+fn expiry_outcomes(
+    env: &Env,
+    tokens: [&TokenClient; 2],
+    user_a: &Address,
+    user_b: &Address,
+    spender: &Address,
+) -> [ParityExecutionOutcome; 2] {
+    let exp = env.ledger().sequence() + 20;
+    let approvals = tokens.map(|token| token.try_approve(user_a, spender, &100, &exp));
+    let initial = tokens.map(|token| token.try_allowance(user_a, spender));
+    let balances = |token: &TokenClient| (token.balance(user_a), token.balance(user_b));
+
+    env.ledger().with_mut(|ledger| ledger.sequence_number = exp);
+    let boundary = tokens.map(|token| {
+        let allowance = token.try_allowance(user_a, spender);
+        let before = balances(token);
+        let spend = token.try_transfer_from(spender, user_a, user_b, &10);
+        let after = balances(token);
+        let remaining = token.try_allowance(user_a, spender);
+        (allowance, before, spend, after, remaining)
+    });
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number = exp + 1);
+    [0, 1].map(|index| {
+        let token = tokens[index];
+        let expired = token.try_allowance(user_a, spender);
+        let before = balances(token);
+        let spend = token.try_transfer_from(spender, user_a, user_b, &10);
+        let after = balances(token);
+        let (allowance, live_before, live_spend, live_after, remaining) = &boundary[index];
+        let spent_at_boundary = matches!(allowance, Ok(Ok(100)))
+            && matches!(live_spend, Ok(Ok(())))
+            && live_before.0.checked_sub(10) == Some(live_after.0)
+            && live_before.1.checked_add(10) == Some(live_after.1)
+            && matches!(remaining, Ok(Ok(90)));
+        let rejected_as_expected = match &spend {
+            Err(Ok(error)) if index == 0 => {
+                *error == soroban_sdk::Error::from_contract_error(SAC_ALLOWANCE_ERROR)
+            }
+            Err(Ok(_)) => true,
+            _ => false,
+        };
+        let rejected_after_boundary = matches!(expired, Ok(Ok(0)))
+            && rejected_as_expected
+            && before == after
+            && matches!(token.try_allowance(user_a, spender), Ok(Ok(0)));
+        if matches!(approvals[index], Ok(Ok(())))
+            && matches!(initial[index], Ok(Ok(100)))
+            && spent_at_boundary
+            && rejected_after_boundary
+        {
+            ParityExecutionOutcome::Succeeded
+        } else {
+            ParityExecutionOutcome::Rejected(format!(
+                "approval={:?}, initial={:?}, boundary={:?}, expired={expired:?}, spend={spend:?}, balances={before:?}->{after:?}",
+                approvals[index], initial[index], boundary[index]
+            ))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejected_approvals_cannot_prove_expiration_even_if_both_spends_fail() {
+        let env = Env::default();
+        let issuer = Address::generate(&env);
+        let owner = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let spender = Address::generate(&env);
+        let id = env.register_stellar_asset_contract_v2(issuer).address();
+        env.mock_all_auths();
+        StellarAssetClient::new(&env, &id).mint(&owner, &500);
+        env.set_auths(&[]);
+        let token = TokenClient::new(&env, &id);
+        for result in expiry_outcomes(&env, [&token, &token], &owner, &recipient, &spender) {
+            assert!(
+                matches!(result, ParityExecutionOutcome::Rejected(reason) if reason.contains("approval=Err"))
+            );
         }
     }
 }

@@ -1,38 +1,36 @@
-# Verification Evidence Log
+# Verification evidence
 
-This file records reproducible verification evidence for `sepcheck41`. All checks below were executed locally on a clean build without developer-local paths or mocked claims.
+## Revision and environment
 
-## Environment & Toolchain
+The local review started from `fae1108f6dbae2fe3d1b87e2c1cb5d8857259f5d` and included an uncommitted worktree patch. The baseline GitHub Actions run passed for the published commit. That run predates the local patch. [Baseline run](https://github.com/mxrtins01/sepcheck41/actions/runs/46973746054)
 
-- **Rust / Cargo:** `rustc 1.95.0 (59807616e 2026-04-14)`, `cargo 1.95.0 (f2d3ce0bd 2026-03-21)`
-- **Soroban SDK:** `soroban-sdk 29.0.1` (`soroban-env-host 29.0.1`, `stellar-xdr 28.0.0`)
-- **Stellar CLI:** `stellar 28.1.0`
-- **WASM Target:** `wasm32v1-none`
-- **SEP-41 Reference Spec:** `SEP-0041 v0.5.2` (Updated 2026-08-24)
+Local verification used Rust 1.95.0, Cargo 1.95.0, Stellar CLI 28.1.0, Soroban SDK and host 29.0.1, XDR 28.0.0, and target `wasm32v1-none`. The local host defaults to protocol 29. See [the toolchain matrix](REPRODUCIBILITY.md).
 
-## Artifact Hashes (SHA-256)
+## Local commands and results
 
-| Artifact | Size | SHA-256 | Verdict |
-| :--- | :---: | :--- | :---: |
-| `fixtures/reference_token_wasm/.../reference_token_wasm.wasm` | 4,959 B | `8ed2758c44dcb98879b0264ee7af1e162484f44d27bb70f70c3fbf3aa9db0955` | `INTERFACE_VALID` (5/5 read probes) |
-| Upstream OpenZeppelin `fungible_pausable_example.wasm` (`122209ba`) | 10,940 B | `cd51164ddfaa45aa57ae483603722ecb593f8f4127c4df3ff21fd2da3fe6202e` | `INCONCLUSIVE` (all 10 SEP-41 specs valid; requires `__constructor`) |
-| Upstream OpenZeppelin `fungible_capped_example.wasm` (`122209ba`) | 12,008 B | `ebb031b1c769c8c45b8a9c935c96f2325014400387770ff952fd809e1e3023b5` | `INTERFACE_INVALID` (missing `burn`, `burn_from`) |
+| Command | Exit | Observed result |
+| --- | --- | --- |
+| `bash scripts/verify-all.sh` | 0 | All six stages passed. Formatting, strict Clippy, unit and integration tests, locked WASM build, flagship JSON, SARIF, and the negative parity exit check. |
+| `cargo test --locked` (inside the script) | 0 | 54 passed, 0 failed, 0 ignored. |
+| `cargo run -q --locked -- verify --wasm "$REF_WASM" --format json` | 0 | Three behavioral controls passed 16 checks each. All seven behavioral mutants matched their expected failure sets. Both auth controls passed all five checks and the missing-auth mutant failed all five. |
+| `cargo run -q --locked -- compare --format sarif` | 0 | SARIF 2.1.0 reported the exact expected allowance failure. |
+| `cargo run -q --locked -- parity --defective --format json` | 1 | Expected rejection of the defective comparison. The reference matrix had two matches and two documented SAC divergences. |
 
-## Executed Commands & Observed Outcomes
+Set `REF_WASM=fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm` after running the verification script. The built file was 4,959 bytes with SHA-256 `8ed2758c44dcb98879b0264ee7af1e162484f44d27bb70f70c3fbf3aa9db0955`. All ten XDR signatures matched, the host registered the module, and all five live reads returned the expected types. The probes returned decimals 7, String name and symbol, balance 0, and allowance 0. See [external results](EXTERNAL_VALIDATION.md) for independent artifacts.
 
-| Step | Command | Expected Exit | Observed Exit | Result |
-| :--- | :--- | :---: | :---: | :---: |
-| Format check | `cargo fmt --check` | `0` | `0` | PASS |
-| Strict lints | `cargo clippy --all-targets -- -D warnings` | `0` | `0` | PASS |
-| Full test suite | `cargo test --locked` | `0` | `0` | PASS (46/46 tests) |
-| Flagship experiment | `./scripts/verify-all.sh` | `0` | `0` | PASS (6/6 stages) |
-| Real SAC v2 behavioral suite | `cargo run -q -- sac --format markdown` | `0` | `0` | PASS (16/16 checks, 8 validated host events) |
-| Genuine auth enforcement | `cargo run -q -- auth --format json` | `0` | `0` | PASS (SAC 5/5 PASS, Ref 5/5 PASS, MissingAuth mutant 5/5 FAIL) |
-| Isolated defects (7 mutants) | `cargo run -q -- verify --format json` | `0` | `0` | PASS (7/7 isolated defects caught on exact requirement IDs) |
-| SAC parity (positive) | `cargo run -q -- parity --format markdown` | `0` | `0` | PASS (2 matches, 2 documented SAC divergences) |
-| SAC parity (negative) | `cargo run -q -- parity --defective --format json` | `1` | `1` | PASS (exited `1` on `UNEXPECTED_DIVERGENCE`) |
-| External WASM (reference) | `cargo run -q -- wasm fixtures/.../reference_token_wasm.wasm` | `0` | `0` | PASS (`INTERFACE_VALID`, 5/5 read probes) |
+A before-and-after SHA-256 comparison of the checkout's existing snapshot files confirmed that running the flagship preserved them.
 
-## Hosted CI Status
+## Negative controls
 
-The [CI workflow](../.github/workflows/ci.yml) runs the verification suite on pushes to `main` and on pull requests targeting `main`. See [GitHub Actions](https://github.com/mxrtins01/sepcheck41/actions) for hosted results and downloadable reports.
+The table uses requirement IDs without the common `SEP41-` prefix. The expected and observed failure sets matched for every row. All remaining requirements in each row's suite passed.
+
+| Mutant | Single fixture change | Expected and observed failures |
+| --- | --- | --- |
+| `DefectiveSep41Token` | Reads and spends expired allowance | `ALLOWANCE-BOUNDARY-09` |
+| `MissingEventsToken` | Suppresses event emission | `TRANSFER-01`, `TRANSFER-ZERO-02`, `TRANSFER-SELF-03`, `APPROVE-04`, `TRANSFER-FROM-08`, `BURN-11`, `BURN-FROM-12`, `MUXED-TRANSFER-16` |
+| `WrongEventPayloadToken` | Emits transfer amount plus one, including delegated transfers | `TRANSFER-01`, `TRANSFER-ZERO-02`, `TRANSFER-SELF-03`, `TRANSFER-FROM-08`, `MUXED-TRANSFER-16` |
+| `NegativeAmountToken` | Allows a negative direct transfer | `NEGATIVE-AMOUNT-13` |
+| `WrongBalanceMutationToken` | Credits one less on positive direct transfers, including self and muxed transfers | `TRANSFER-01`, `TRANSFER-SELF-03`, `MUXED-TRANSFER-16` |
+| `WrongAllowanceMutationToken` | Leaves allowance unchanged on delegated transfers | `TRANSFER-FROM-08`, `ALLOWANCE-BOUNDARY-09` |
+| `AcceptsPastApproveToken` | Allows positive approval with a past expiration ledger | `APPROVE-PAST-LEDGER-06` |
+| `MissingAuthToken` | Omits signer checks in the five token mutations | `AUTH-TRANSFER-01`, `AUTH-APPROVE-02`, `AUTH-TRANSFER-FROM-03`, `AUTH-BURN-04`, `AUTH-BURN-FROM-05` |

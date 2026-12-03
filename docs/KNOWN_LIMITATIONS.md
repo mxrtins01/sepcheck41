@@ -4,7 +4,7 @@
 
 1. **External `.wasm` Stateful Execution Requires Constructor/Mint Provisioning (Not Yet Implemented):**
    - `sepcheck41 wasm <file.wasm>` verifies WASM magic/version, `contractspecv0` XDR function signatures and arities, all 10 required SEP-41 exports, Soroban host registration, and 5 live read-only probes (`decimals`, `name`, `symbol`, `balance`, `allowance`).
-   - Arbitrary external `.wasm` contracts that declare a non-empty `__constructor` (such as OpenZeppelin Stellar Contracts fungible tokens) cannot be deployed without contract-specific constructor arguments and are honestly classified as `INCONCLUSIVE` rather than passed or silently skipped.
+   - Arbitrary external `.wasm` contracts that declare a non-empty `__constructor` (such as OpenZeppelin Stellar Contracts fungible tokens) require contract-specific constructor arguments and, when the required signatures and exports are present, are classified as `INCONCLUSIVE` rather than passed or silently skipped.
    - Full 16-check stateful behavioral conformance (`transfer`, `transfer_from`, `burn`, `burn_from`, allowance expiry, events) currently runs against in-process Soroban contracts (`StellarAssetContract-v2` and Rust contracts registered in `soroban_sdk::Env`).
 
 2. **SAC v2 Non-Issuer Classic `G...` Muxed Transfers in In-Memory Host:**
@@ -21,3 +21,12 @@
 
 5. **Legacy Mock Simulator Modules:**
    - `src/token_runner.rs`, `src/types.rs`, `src/events.rs`, and `src/reporter.rs` are retained for backward compatibility with early unit tests (`tests/sep41_test.rs`). They are **not** used by the flagship Soroban host conformance suite (`verify`, `sac`, `auth`, `compare`, `parity`, `wasm`).
+
+
+## Evidence limits
+
+- The WASM gate checks declared XDR signatures and exported names. Executable behavior is sampled through five read calls. External mutation, authorization and event behavior remain unevaluated.
+- A provisioning profile would need to tie typed constructor arguments and funding calls to a WASM hash, ledger/protocol and explicit signer policy. Independent validation of such a profile belongs before adding a stateful verdict.
+- The behavioral invariants cover balances and allowances of fixture accounts. SEP-41 supplies no standard total-supply method. The suite cannot infer total supply across arbitrary accounts or run property-based sequences.
+- The authorization suite uses matched calls and checks rollback. The pinned host can surface missing authorization as a generic `Context/InvalidAction` error. That error alone cannot identify the cause on arbitrary contracts.
+- SAC parity compares four local scenarios. Trustline deauthorization and issuer clawback are intentional SAC differences. Tests do not reproduce network transaction or classic trustline lifecycle behavior.

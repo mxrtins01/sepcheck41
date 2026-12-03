@@ -10,17 +10,26 @@ use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 
-const SEP41_REQUIRED_FUNCTIONS: &[(&str, usize)] = &[
-    ("allowance", 2),
-    ("approve", 4),
-    ("balance", 1),
-    ("transfer", 3),
-    ("transfer_from", 4),
-    ("burn", 2),
-    ("burn_from", 3),
-    ("decimals", 0),
-    ("name", 0),
-    ("symbol", 0),
+use wasmparser::{ExternalKind, Parser, Payload, Validator};
+
+use ScSpecTypeDef::{Address as SpecAddress, MuxedAddress, String as SpecString, I128, U32};
+
+// SEP-0041 v0.5.2, using the SDK's empty output vector for Rust `()`.
+const SEP41_SIGNATURES: &[(&str, &[ScSpecTypeDef], &[ScSpecTypeDef])] = &[
+    ("allowance", &[SpecAddress, SpecAddress], &[I128]),
+    ("approve", &[SpecAddress, SpecAddress, I128, U32], &[]),
+    ("balance", &[SpecAddress], &[I128]),
+    ("transfer", &[SpecAddress, MuxedAddress, I128], &[]),
+    (
+        "transfer_from",
+        &[SpecAddress, SpecAddress, SpecAddress, I128],
+        &[],
+    ),
+    ("burn", &[SpecAddress, I128], &[]),
+    ("burn_from", &[SpecAddress, SpecAddress, I128], &[]),
+    ("decimals", &[], &[U32]),
+    ("name", &[], &[SpecString]),
+    ("symbol", &[], &[SpecString]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +74,8 @@ pub struct WasmInspectionReport {
     pub verdict: WasmVerificationVerdict,
     pub scope_note: String,
     pub valid_wasm_header: bool,
+    pub wasm_validation_error: Option<String>,
+    pub constructor_input_types: Vec<String>,
     pub has_contract_spec: bool,
     pub contract_spec_parsed: bool,
     pub spec_functions: Vec<ParsedSpecFunction>,
@@ -90,15 +101,18 @@ impl WasmInspectionReport {
 
     pub fn to_markdown(&self) -> String {
         format!(
-            "# SEP-41 External WASM Inspection: {}\n\n- **Verdict:** `{:?}`\n- **SHA-256:** `{}`\n- **Size:** {} bytes\n- **Valid WASM Header:** {}\n- **Has `contractspecv0`:** {} (parsed: {})\n- **Registered in Soroban Host:** {}\n- **Live Read Probes Passed:** {}/{}\n- **Missing SEP-41 Exports:** {}\n- **Spec Signature Errors:** {}\n- **Scope Note:** {}\n",
+            "# SEP-41 External WASM Inspection: {}\n\n- **Verdict:** `{:?}`\n- **SHA-256:** `{}`\n- **Size:** {} bytes\n- **Valid WASM Header:** {}\n- **WASM Validation Error:** {}\n- **Has `contractspecv0`:** {} (parsed: {})\n- **Registered in Soroban Host:** {}\n- **Registration Detail:** {}\n- **Constructor Arguments:** {:?}\n- **Live Read Probes Passed:** {}/{}\n- **Missing SEP-41 Exports:** {}\n- **Spec Signature Errors:** {}\n- **Scope Note:** {}\n",
             self.path,
             self.verdict,
             self.wasm_sha256,
             self.byte_size,
             self.valid_wasm_header,
+            self.wasm_validation_error.as_deref().unwrap_or("none"),
             self.has_contract_spec,
             self.contract_spec_parsed,
             self.host_registered,
+            self.host_registration_error.as_deref().unwrap_or("none"),
+            self.constructor_input_types,
             self.live_read_probes_passed,
             self.live_read_probes_total,
             if self.missing_sep41_exports.is_empty() {
@@ -126,83 +140,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-fn read_leb128_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
-    let mut result: u32 = 0;
-    let mut shift = 0;
-    while *pos < bytes.len() && shift < 35 {
-        let byte = bytes[*pos];
-        *pos += 1;
-        result |= ((byte & 0x7f) as u32) << shift;
-        if (byte & 0x80) == 0 {
-            return Some(result);
-        }
-        shift += 7;
-    }
-    None
-}
-
-fn parse_wasm_sections(bytes: &[u8]) -> (bool, Option<Vec<u8>>, Vec<String>) {
-    if bytes.len() < 8 || &bytes[0..4] != b"\0asm" || bytes[4..8] != [1, 0, 0, 0] {
-        return (false, None, Vec::new());
-    }
-    let mut pos = 8;
-    let mut spec_payload: Option<Vec<u8>> = None;
-    let mut exports = Vec::new();
-
-    while pos < bytes.len() {
-        let section_id = bytes[pos];
-        pos += 1;
-        let Some(section_len) = read_leb128_u32(bytes, &mut pos) else {
-            break;
-        };
-        let section_end = pos.saturating_add(section_len as usize);
-        if section_end > bytes.len() {
-            break;
-        }
-        let mut cursor = pos;
-        if section_id == 0 {
-            if let Some(name_len) = read_leb128_u32(bytes, &mut cursor) {
-                let name_end = cursor.saturating_add(name_len as usize);
-                if name_end <= section_end {
-                    if let Ok(name) = std::str::from_utf8(&bytes[cursor..name_end]) {
-                        if name == "contractspecv0" {
-                            spec_payload = Some(bytes[name_end..section_end].to_vec());
-                        }
-                    }
-                }
-            }
-        } else if section_id == 7 {
-            if let Some(count) = read_leb128_u32(bytes, &mut cursor) {
-                for _ in 0..count {
-                    let Some(name_len) = read_leb128_u32(bytes, &mut cursor) else {
-                        break;
-                    };
-                    let name_end = cursor.saturating_add(name_len as usize);
-                    if name_end >= section_end {
-                        break;
-                    }
-                    let name = std::str::from_utf8(&bytes[cursor..name_end])
-                        .unwrap_or("")
-                        .to_string();
-                    cursor = name_end;
-                    if cursor >= section_end {
-                        break;
-                    }
-                    let kind = bytes[cursor];
-                    cursor += 1;
-                    let _ = read_leb128_u32(bytes, &mut cursor);
-                    if kind == 0 && !name.is_empty() {
-                        exports.push(name);
-                    }
-                }
-            }
-        }
-        pos = section_end;
-    }
-
-    (true, spec_payload, exports)
-}
-
 fn type_label(t: &ScSpecTypeDef) -> String {
     format!("{t:?}")
 }
@@ -211,7 +148,13 @@ fn parse_contractspec_v0(payload: &[u8]) -> Result<Vec<ScSpecFunctionV0>, String
     let mut cursor = Cursor::new(payload);
     let mut funcs = Vec::new();
     while (cursor.position() as usize) < payload.len() {
-        let mut limited = Limited::new(&mut cursor, Limits::none());
+        let mut limited = Limited::new(
+            &mut cursor,
+            Limits {
+                depth: 64,
+                len: payload.len(),
+            },
+        );
         let entry = ScSpecEntry::read_xdr(&mut limited)
             .map_err(|e| format!("failed to decode contractspecv0 XDR: {e}"))?;
         if let ScSpecEntry::FunctionV0(f) = entry {
@@ -221,108 +164,30 @@ fn parse_contractspec_v0(payload: &[u8]) -> Result<Vec<ScSpecFunctionV0>, String
     Ok(funcs)
 }
 
-#[allow(clippy::collapsible_match)]
 fn validate_sep41_spec_signatures(funcs: &[ScSpecFunctionV0]) -> Vec<String> {
     let mut errors = Vec::new();
-    for &(req_name, expected_arity) in SEP41_REQUIRED_FUNCTIONS {
-        let Some(f) = funcs
+    for &(name, expected_inputs, expected_outputs) in SEP41_SIGNATURES {
+        let mut definitions = funcs
             .iter()
-            .find(|f| f.name.to_utf8_string_lossy() == req_name)
-        else {
-            errors.push(format!("missing '{req_name}' in contractspecv0"));
+            .filter(|f| f.name.to_utf8_string_lossy() == name);
+        let Some(function) = definitions.next() else {
+            errors.push(format!("missing '{name}' in contractspecv0"));
             continue;
         };
-        let inputs = f.inputs.as_slice();
-        if inputs.len() != expected_arity {
-            errors.push(format!(
-                "'{req_name}' has {} inputs in contractspecv0, expected {expected_arity}",
-                inputs.len()
-            ));
-            continue;
+        if definitions.next().is_some() {
+            errors.push(format!("duplicate '{name}' in contractspecv0"));
         }
-        let outputs = f.outputs.as_slice();
-        match req_name {
-            "allowance" => {
-                if !matches!(inputs[0].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[1].type_, ScSpecTypeDef::Address)
-                    || !matches!(outputs.first(), Some(ScSpecTypeDef::I128))
-                {
-                    errors.push("allowance signature must be (Address, Address) -> i128".into());
-                }
-            }
-            "approve" => {
-                if !matches!(inputs[0].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[1].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[2].type_, ScSpecTypeDef::I128)
-                    || !matches!(inputs[3].type_, ScSpecTypeDef::U32)
-                {
-                    errors.push(
-                        "approve signature must be (Address, Address, i128, u32) -> ()".into(),
-                    );
-                }
-            }
-            "balance" => {
-                if !matches!(inputs[0].type_, ScSpecTypeDef::Address)
-                    || !matches!(outputs.first(), Some(ScSpecTypeDef::I128))
-                {
-                    errors.push("balance signature must be (Address) -> i128".into());
-                }
-            }
-            "transfer" => {
-                // SEP-41 v0.4.0+ allows MuxedAddress (or Address for legacy compatibility)
-                let to_ok = matches!(
-                    inputs[1].type_,
-                    ScSpecTypeDef::MuxedAddress | ScSpecTypeDef::Address
-                );
-                if !matches!(inputs[0].type_, ScSpecTypeDef::Address)
-                    || !to_ok
-                    || !matches!(inputs[2].type_, ScSpecTypeDef::I128)
-                {
-                    errors.push(
-                        "transfer signature must be (Address, MuxedAddress|Address, i128) -> ()"
-                            .into(),
-                    );
-                }
-            }
-            "transfer_from" => {
-                if !matches!(inputs[0].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[1].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[2].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[3].type_, ScSpecTypeDef::I128)
-                {
-                    errors.push(
-                        "transfer_from signature must be (Address, Address, Address, i128) -> ()"
-                            .into(),
-                    );
-                }
-            }
-            "burn" => {
-                if !matches!(inputs[0].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[1].type_, ScSpecTypeDef::I128)
-                {
-                    errors.push("burn signature must be (Address, i128) -> ()".into());
-                }
-            }
-            "burn_from" => {
-                if !matches!(inputs[0].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[1].type_, ScSpecTypeDef::Address)
-                    || !matches!(inputs[2].type_, ScSpecTypeDef::I128)
-                {
-                    errors
-                        .push("burn_from signature must be (Address, Address, i128) -> ()".into());
-                }
-            }
-            "decimals" => {
-                if !matches!(outputs.first(), Some(ScSpecTypeDef::U32)) {
-                    errors.push("decimals signature must be () -> u32".into());
-                }
-            }
-            "name" | "symbol" => {
-                if !matches!(outputs.first(), Some(ScSpecTypeDef::String)) {
-                    errors.push(format!("{req_name} signature must be () -> String"));
-                }
-            }
-            _ => {}
+        let inputs: Vec<_> = function.inputs.iter().map(|input| &input.type_).collect();
+        if !inputs.iter().copied().eq(expected_inputs) {
+            errors.push(format!(
+                "'{name}' inputs {inputs:?}, expected {expected_inputs:?}"
+            ));
+        }
+        if function.outputs.as_slice() != expected_outputs {
+            errors.push(format!(
+                "'{name}' outputs {:?}, expected {expected_outputs:?}",
+                function.outputs.as_slice()
+            ));
         }
     }
     errors
@@ -356,7 +221,7 @@ pub fn classify_wasm_verdict(
             WasmVerificationVerdict::ExecutionError
         };
     }
-    if live_read_probes_total > 0 && live_read_probes_passed == live_read_probes_total {
+    if live_read_probes_total == 5 && live_read_probes_passed == live_read_probes_total {
         WasmVerificationVerdict::InterfaceValid
     } else {
         WasmVerificationVerdict::PartialVerification
@@ -379,108 +244,112 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
     let wasm_sha256 = sha256_hex(wasm_bytes);
     let scope_note = "External WASM inspection verifies WASM validity, contractspecv0 SEP-41 signatures, required exports, Soroban host registration, and 5 read-only probes (decimals, name, symbol, balance, allowance). It does NOT verify stateful mutation conformance for arbitrary uninitialized WASMs.".to_string();
 
-    let (valid_wasm_header, spec_payload, exported_functions) = parse_wasm_sections(wasm_bytes);
-    let has_contract_spec = spec_payload.is_some();
-
-    let missing_sep41_exports: Vec<String> = SEP41_REQUIRED_FUNCTIONS
-        .iter()
-        .map(|(name, _)| *name)
-        .filter(|req| !exported_functions.iter().any(|e| e == req))
-        .map(|s| s.to_string())
-        .collect();
-
-    if !valid_wasm_header {
-        return WasmInspectionReport {
-            path: label.to_string(),
-            byte_size: wasm_bytes.len(),
-            wasm_sha256,
-            verdict: WasmVerificationVerdict::InterfaceInvalid,
-            scope_note,
-            valid_wasm_header: false,
-            has_contract_spec: false,
-            contract_spec_parsed: false,
-            spec_functions: Vec::new(),
-            spec_signature_errors: vec!["invalid WebAssembly magic/version header".to_string()],
-            exported_functions,
-            missing_sep41_exports,
-            host_registered: false,
-            host_registration_error: Some("invalid WebAssembly magic/version header".to_string()),
-            live_decimals_probe: None,
-            live_read_probes: Vec::new(),
-            live_read_probes_passed: 0,
-            live_read_probes_total: 5,
-        };
-    }
-
-    let (contract_spec_parsed, spec_functions, spec_signature_errors, has_constructor) =
-        match spec_payload {
-            Some(ref payload) => match parse_contractspec_v0(payload) {
-                Ok(funcs) => {
-                    let has_ctor = funcs.iter().any(|f| {
-                        f.name.to_utf8_string_lossy() == "__constructor" && !f.inputs.is_empty()
-                    });
-                    let sig_errors = validate_sep41_spec_signatures(&funcs);
-                    let parsed = funcs
-                        .iter()
-                        .map(|f| ParsedSpecFunction {
-                            name: f.name.to_utf8_string_lossy(),
-                            input_count: f.inputs.len(),
-                            input_types: f.inputs.iter().map(|i| type_label(&i.type_)).collect(),
-                            output_types: f.outputs.iter().map(type_label).collect(),
-                        })
-                        .collect();
-                    (true, parsed, sig_errors, has_ctor)
+    let valid_wasm_header = wasm_bytes.starts_with(b"\0asm\x01\0\0\0");
+    let mut report = WasmInspectionReport {
+        path: label.to_string(),
+        byte_size: wasm_bytes.len(),
+        wasm_sha256,
+        verdict: WasmVerificationVerdict::InterfaceInvalid,
+        scope_note,
+        valid_wasm_header,
+        wasm_validation_error: None,
+        constructor_input_types: Vec::new(),
+        has_contract_spec: false,
+        contract_spec_parsed: false,
+        spec_functions: Vec::new(),
+        spec_signature_errors: Vec::new(),
+        exported_functions: Vec::new(),
+        missing_sep41_exports: Vec::new(),
+        host_registered: false,
+        host_registration_error: None,
+        live_decimals_probe: None,
+        live_read_probes: Vec::new(),
+        live_read_probes_passed: 0,
+        live_read_probes_total: 5,
+    };
+    let mut functions = Vec::new();
+    let sections = Parser::new(0)
+        .parse_all(wasm_bytes)
+        .try_for_each(|section| {
+            match section? {
+                Payload::CustomSection(section) if section.name() == "contractspecv0" => {
+                    report.has_contract_spec = true;
+                    match parse_contractspec_v0(section.data()) {
+                        Ok(entries) => functions.extend(entries),
+                        Err(error) => report.spec_signature_errors.push(error),
+                    }
                 }
-                Err(e) => (false, Vec::new(), vec![e], false),
-            },
-            None => (
-                false,
-                Vec::new(),
-                vec!["missing contractspecv0 custom section".to_string()],
-                false,
-            ),
-        };
-
-    if has_constructor {
-        let verdict = classify_wasm_verdict(
-            true,
-            has_contract_spec,
-            contract_spec_parsed,
-            &missing_sep41_exports,
-            &spec_signature_errors,
-            false,
-            true,
-            0,
-            5,
-        );
-        return WasmInspectionReport {
-            path: label.to_string(),
-            byte_size: wasm_bytes.len(),
-            wasm_sha256,
-            verdict,
-            scope_note,
-            valid_wasm_header: true,
-            has_contract_spec,
-            contract_spec_parsed,
-            spec_functions,
-            spec_signature_errors,
-            exported_functions,
-            missing_sep41_exports,
-            host_registered: false,
-            host_registration_error: Some(
-                "contract declares a non-empty __constructor requiring deployment arguments"
-                    .to_string(),
-            ),
-            live_decimals_probe: None,
-            live_read_probes: Vec::new(),
-            live_read_probes_passed: 0,
-            live_read_probes_total: 5,
-        };
+                Payload::ExportSection(exports) => {
+                    for export in exports {
+                        let export = export?;
+                        if export.kind == ExternalKind::Func {
+                            report.exported_functions.push(export.name.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok::<_, wasmparser::BinaryReaderError>(())
+        });
+    report.wasm_validation_error = if !valid_wasm_header {
+        Some("invalid WebAssembly magic/version header".into())
+    } else {
+        sections
+            .and_then(|()| Validator::new().validate_all(wasm_bytes))
+            .err()
+            .map(|e| e.to_string())
+    };
+    report.missing_sep41_exports = SEP41_SIGNATURES
+        .iter()
+        .map(|&(name, _, _)| name)
+        .filter(|name| {
+            !report
+                .exported_functions
+                .iter()
+                .any(|export| export == name)
+        })
+        .map(str::to_owned)
+        .collect();
+    report.contract_spec_parsed =
+        report.has_contract_spec && report.spec_signature_errors.is_empty();
+    if report.contract_spec_parsed {
+        report.spec_signature_errors = validate_sep41_spec_signatures(&functions);
+        report.spec_functions = functions
+            .iter()
+            .map(|f| ParsedSpecFunction {
+                name: f.name.to_utf8_string_lossy(),
+                input_count: f.inputs.len(),
+                input_types: f.inputs.iter().map(|i| type_label(&i.type_)).collect(),
+                output_types: f.outputs.iter().map(type_label).collect(),
+            })
+            .collect();
+        if let Some(constructor) = report
+            .spec_functions
+            .iter()
+            .find(|f| f.name == "__constructor")
+        {
+            report.constructor_input_types = constructor.input_types.clone();
+        }
+    } else if !report.has_contract_spec {
+        report
+            .spec_signature_errors
+            .push("missing contractspecv0 custom section".into());
+    }
+    if report.wasm_validation_error.is_some()
+        || !report.spec_signature_errors.is_empty()
+        || !report.missing_sep41_exports.is_empty()
+    {
+        return report;
+    }
+    if !report.constructor_input_types.is_empty() {
+        report.verdict = WasmVerificationVerdict::Inconclusive;
+        report.host_registration_error =
+            Some("constructor arguments required; host registration was skipped".into());
+        return report;
     }
 
     let reg_result = std::panic::catch_unwind(|| {
         let env = Env::default();
-        env.mock_all_auths();
         env.ledger().with_mut(|l| l.sequence_number = 1000);
         let contract_id: Address = env.register(wasm_bytes, ());
         let client = TokenClient::new(&env, &contract_id);
@@ -548,83 +417,157 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
     });
 
     match reg_result {
-        Ok((decimals, live_read_probes, live_read_probes_passed)) => {
-            let verdict = classify_wasm_verdict(
-                true,
-                has_contract_spec,
-                contract_spec_parsed,
-                &missing_sep41_exports,
-                &spec_signature_errors,
-                true,
-                has_constructor,
-                live_read_probes_passed,
-                5,
-            );
-            WasmInspectionReport {
-                path: label.to_string(),
-                byte_size: wasm_bytes.len(),
-                wasm_sha256,
-                verdict,
-                scope_note,
-                valid_wasm_header: true,
-                has_contract_spec,
-                contract_spec_parsed,
-                spec_functions,
-                spec_signature_errors,
-                exported_functions,
-                missing_sep41_exports,
-                host_registered: true,
-                host_registration_error: None,
-                live_decimals_probe: decimals,
-                live_read_probes,
-                live_read_probes_passed,
-                live_read_probes_total: 5,
-            }
+        Ok((decimals, probes, passed)) => {
+            report.host_registered = true;
+            report.live_decimals_probe = decimals;
+            report.live_read_probes = probes;
+            report.live_read_probes_passed = passed;
         }
-        Err(_) => {
-            let verdict = classify_wasm_verdict(
-                true,
-                has_contract_spec,
-                contract_spec_parsed,
-                &missing_sep41_exports,
-                &spec_signature_errors,
-                false,
-                has_constructor,
-                0,
-                5,
-            );
-            let err_msg = if has_constructor {
-                "contract declares a non-empty __constructor requiring deployment arguments"
-            } else {
-                "Soroban host rejected WASM registration (missing env metadata or invalid module)"
-            };
-            WasmInspectionReport {
-                path: label.to_string(),
-                byte_size: wasm_bytes.len(),
-                wasm_sha256,
-                verdict,
-                scope_note,
-                valid_wasm_header: true,
-                has_contract_spec,
-                contract_spec_parsed,
-                spec_functions,
-                spec_signature_errors,
-                exported_functions,
-                missing_sep41_exports,
-                host_registered: false,
-                host_registration_error: Some(err_msg.to_string()),
-                live_decimals_probe: None,
-                live_read_probes: Vec::new(),
-                live_read_probes_passed: 0,
-                live_read_probes_total: 5,
-            }
+        Err(error) => {
+            let detail = error
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| error.downcast_ref::<&str>().copied())
+                .unwrap_or("Soroban host rejected registration or could not execute a read probe");
+            report.host_registration_error = Some(detail.to_owned());
         }
     }
+    report.verdict = classify_wasm_verdict(
+        report.valid_wasm_header,
+        report.has_contract_spec,
+        report.contract_spec_parsed,
+        &report.missing_sep41_exports,
+        &report.spec_signature_errors,
+        report.host_registered,
+        false,
+        report.live_read_probes_passed,
+        report.live_read_probes_total,
+    );
+    report
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reference_signatures() -> Vec<ScSpecFunctionV0> {
+        use soroban_sdk::xdr::{ScSpecFunctionInputV0, ScSymbol};
+        SEP41_SIGNATURES
+            .iter()
+            .map(|&(name, inputs, outputs)| ScSpecFunctionV0 {
+                name: ScSymbol(name.try_into().unwrap()),
+                inputs: inputs
+                    .iter()
+                    .map(|ty| ScSpecFunctionInputV0 {
+                        type_: ty.clone(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap(),
+                outputs: outputs.to_vec().try_into().unwrap(),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn signatures_reject_wrong_arity_types_missing_and_duplicate_functions() {
+        use soroban_sdk::xdr::ScSpecFunctionInputV0;
+        let definitions = reference_signatures();
+        assert!(validate_sep41_spec_signatures(&definitions).is_empty());
+        for (index, (_, inputs, outputs)) in SEP41_SIGNATURES.iter().enumerate() {
+            let mut changed = definitions.clone();
+            changed.remove(index);
+            assert!(!validate_sep41_spec_signatures(&changed).is_empty());
+            changed = definitions.clone();
+            changed.push(definitions[index].clone());
+            assert!(!validate_sep41_spec_signatures(&changed).is_empty());
+            changed = definitions.clone();
+            changed[index].outputs = if outputs.is_empty() {
+                vec![U32]
+            } else {
+                vec![]
+            }
+            .try_into()
+            .unwrap();
+            assert!(!validate_sep41_spec_signatures(&changed).is_empty());
+            changed[index].outputs = vec![ScSpecTypeDef::Bool].try_into().unwrap();
+            assert!(!validate_sep41_spec_signatures(&changed).is_empty());
+            changed = definitions.clone();
+            let mut args = changed[index].inputs.to_vec();
+            args.push(ScSpecFunctionInputV0::default());
+            changed[index].inputs = args.try_into().unwrap();
+            assert!(!validate_sep41_spec_signatures(&changed).is_empty());
+            for arg in 0..inputs.len() {
+                let mut args = definitions[index].inputs.to_vec();
+                args[arg].type_ = ScSpecTypeDef::Bool;
+                changed[index].inputs = args.try_into().unwrap();
+                assert!(!validate_sep41_spec_signatures(&changed).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn constructor_inputs_are_reported_before_probes() {
+        use soroban_sdk::xdr::{ScSpecFunctionInputV0, ScSymbol, WriteXdr};
+        let mut definitions = reference_signatures();
+        definitions.push(ScSpecFunctionV0 {
+            name: ScSymbol("__constructor".try_into().unwrap()),
+            inputs: vec![ScSpecFunctionInputV0 {
+                type_: I128,
+                ..Default::default()
+            }]
+            .try_into()
+            .unwrap(),
+            ..Default::default()
+        });
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        module.extend_from_slice(&[1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0]);
+        let mut exports = vec![11];
+        for function in &definitions {
+            let name = function.name.0.as_slice();
+            exports.push(name.len().try_into().unwrap());
+            exports.extend_from_slice(name);
+            exports.extend_from_slice(&[0, 0]);
+        }
+        fn section(module: &mut Vec<u8>, kind: u8, payload: &[u8]) {
+            module.push(kind);
+            let mut remaining = payload.len();
+            while remaining >= 128 {
+                module.push((remaining as u8 & 127) | 128);
+                remaining >>= 7;
+            }
+            module.push(remaining as u8);
+            module.extend_from_slice(payload);
+        }
+        section(&mut module, 7, &exports);
+        section(&mut module, 10, &[1, 2, 0, 0x0b]);
+        let missing_spec = inspect_external_wasm_bytes("no-spec", &module);
+        assert_eq!(
+            missing_spec.verdict,
+            WasmVerificationVerdict::InterfaceInvalid
+        );
+        assert!(!missing_spec.has_contract_spec);
+        let mut spec = b"\x0econtractspecv0".to_vec();
+        for function in definitions {
+            spec.extend(
+                ScSpecEntry::FunctionV0(function)
+                    .to_xdr(Limits::none())
+                    .unwrap(),
+            );
+        }
+        section(&mut module, 0, &spec);
+        let report = inspect_external_wasm_bytes("constructor", &module);
+        assert_eq!(
+            report.verdict,
+            WasmVerificationVerdict::Inconclusive,
+            "{report:?}"
+        );
+        assert_eq!(report.constructor_input_types, ["I128"]);
+        assert!(!report.host_registered);
+        assert!(report.live_read_probes.is_empty());
+    }
 
     #[test]
     fn classifies_verdict_categories_honestly() {
@@ -658,5 +601,22 @@ mod tests {
             ),
             WasmVerificationVerdict::InterfaceInvalid
         );
+    }
+
+    #[test]
+    fn malformed_wasm_returns_structured_report_without_panicking() {
+        let report = inspect_external_wasm_bytes("bad.wasm", b"not wasm");
+        assert_eq!(report.verdict, WasmVerificationVerdict::InterfaceInvalid);
+        assert!(!report.valid_wasm_header);
+        assert!(report.wasm_validation_error.is_some());
+        assert_eq!(report.wasm_sha256.len(), 64);
+    }
+
+    #[test]
+    fn invalid_module_with_valid_header_is_rejected_before_host_registration() {
+        let report = inspect_external_wasm_bytes("truncated.wasm", b"\0asm\x01\0\0\0\x01\x05\x01");
+        assert_eq!(report.verdict, WasmVerificationVerdict::InterfaceInvalid);
+        assert!(report.wasm_validation_error.is_some());
+        assert!(!report.host_registered);
     }
 }

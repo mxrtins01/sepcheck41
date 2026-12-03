@@ -29,7 +29,7 @@ flowchart LR
   - Enforces the SEP-41 v0.4.1+ rule that `clawback` must not emit a concurrent `burn` or `transfer` event.
 - **`src/fixture_tokens.rs`**:
   - Two conformant reference tokens (`ReferenceSep41Token` emitting single-value/vec events; `MapEventsReferenceToken` emitting map events).
-  - Eight isolated single-defect mutant contracts (`DefectiveSep41Token`, `MissingEventsToken`, `WrongEventPayloadToken`, `MissingAuthToken`, `NegativeAmountToken`, `WrongBalanceMutationToken`, `WrongAllowanceMutationToken`, `AcceptsPastApproveToken`), each violating exactly one SEP-41 requirement.
+  - Eight negative-control contracts (`DefectiveSep41Token`, `MissingEventsToken`, `WrongEventPayloadToken`, `MissingAuthToken`, `NegativeAmountToken`, `WrongBalanceMutationToken`, `WrongAllowanceMutationToken`, `AcceptsPastApproveToken`), each changes one fixture behavior. Several checks can exercise the same behavior. The flagship compares the complete failed requirement set for each control.
 - **`src/sac_parity.rs`**:
   - Deploys both a real `StellarAssetContract` v2 (`AUTH_REVOCABLE` + `AUTH_CLAWBACK_ENABLED`) and a custom SEP-41 token in the same `Env`.
   - Preserves raw execution outcomes (`ParityExecutionOutcome`) and classifies every scenario into `MATCH`, `EXPECTED_DIVERGENCE`, `UNEXPECTED_DIVERGENCE`, `INCOMPLETE`, or `EXECUTION_ERROR`.

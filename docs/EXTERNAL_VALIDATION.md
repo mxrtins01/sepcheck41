@@ -1,44 +1,23 @@
-# External Validation — OpenZeppelin Stellar Contracts (Unmodified Upstream)
+# OpenZeppelin Stellar Contracts inspection
 
-> **Disclaimer:** Testing against unmodified upstream contracts from `OpenZeppelin/stellar-contracts` is an independent technical validation of `sepcheck41`'s external WASM inspection and `contractspecv0` XDR decoding. It does **not** imply endorsement, adoption, or partnership by OpenZeppelin.
+The following artifacts were built without source changes at revision [122209bad50fef4da5fef87187ad01b24509eb82](https://github.com/OpenZeppelin/stellar-contracts/tree/122209bad50fef4da5fef87187ad01b24509eb82). The build used Rust 1.95.0, Stellar CLI 28.1.0, the upstream lockfile and target `wasm32v1-none`. The base-token example wraps the older fungible `Base` implementation with upgrade and access-control functions. The pausable and allowlist examples exercise the newer upstream extension APIs.
 
-## Target Repository
+From the upstream checkout, build each example below:
 
-- **Repository:** `https://github.com/OpenZeppelin/stellar-contracts` (read-only clone, unmodified)
-- **Tested Upstream Commit:** `122209bad50fef4da5fef87187ad01b24509eb82`
-- **Build Command:** `stellar contract build --manifest-path <example>/Cargo.toml` (`stellar 28.1.0`, `wasm32v1-none`)
+```bash
+stellar contract build --locked --manifest-path examples/upgradeable/v1/Cargo.toml --out-dir /absolute/path/to/artifacts
+stellar contract build --locked --manifest-path examples/fungible-pausable/Cargo.toml --out-dir /absolute/path/to/artifacts
+stellar contract build --locked --manifest-path examples/fungible-allowlist/Cargo.toml --out-dir /absolute/path/to/artifacts
+stellar contract build --locked --manifest-path examples/fungible-capped/Cargo.toml --out-dir /absolute/path/to/artifacts
+```
 
-## Observed Results
+From the sepcheck41 checkout, run `cargo run --locked -- wasm /absolute/path/to/artifacts/<file>.wasm --format json` once per artifact. Each inspection returned exit 1 with the verdict shown.
 
-### 1. `examples/fungible-pausable` (Full 10-Method SEP-41 Interface + `__constructor`)
+| Artifact | SHA-256 | Verdict and reason |
+| --- | --- | --- |
+| `upgradeable_v1_example.wasm` | `71ebd468e7741d43956416f5bf984cecdf959779fbb375b299aff9316d84d62f` | `INCONCLUSIVE`. All ten signatures and exports present. Requires `(Address, I128)` constructor inputs. |
+| `fungible_pausable_example.wasm` | `cd51164ddfaa45aa57ae483603722ecb593f8f4127c4df3ff21fd2da3fe6202e` | `INCONCLUSIVE`. All ten signatures and exports present. Requires `(String, String, Address, I128)` constructor inputs. |
+| `fungible_allowlist_example.wasm` | `e5c977fc5b6a450de0fd3d8424441687fd0be9700ff5f08158633e4fa2d6b4df` | `INCONCLUSIVE`. All ten signatures and exports present. Requires `(String, String, Address, Address, I128)` constructor inputs. |
+| `fungible_capped_example.wasm` | `ebb031b1c769c8c45b8a9c935c96f2325014400387770ff952fd809e1e3023b5` | `INTERFACE_INVALID`. Missing `burn` and `burn_from` signatures and exports. |
 
-- **Artifact:** `fungible_pausable_example.wasm` (10,940 bytes)
-- **SHA-256:** `cd51164ddfaa45aa57ae483603722ecb593f8f4127c4df3ff21fd2da3fe6202e`
-- **Command:** `cargo run -q -- wasm fungible_pausable_example.wasm --format json`
-- **Exit Code:** `1`
-- **Verdict:** `INCONCLUSIVE`
-- **Findings:**
-  - `valid_wasm_header`: `true`
-  - `has_contract_spec`: `true`, `contract_spec_parsed`: `true` (16 functions decoded from `contractspecv0` XDR)
-  - `missing_sep41_exports`: `[]` (all 10 SEP-41 functions present)
-  - `spec_signature_errors`: `[]` (all 10 SEP-41 XDR signatures validated cleanly by type & arity — no false-positive parameter-name failures)
-  - `host_registered`: `false` — `contract declares a non-empty __constructor requiring deployment arguments` (`__constructor(String, String, Address, I128)`).
-
-### 2. `examples/fungible-capped` (Partial Interface — Omits `FungibleBurnable`)
-
-- **Artifact:** `fungible_capped_example.wasm` (12,008 bytes)
-- **SHA-256:** `ebb031b1c769c8c45b8a9c935c96f2325014400387770ff952fd809e1e3023b5`
-- **Command:** `cargo run -q -- wasm fungible_capped_example.wasm --format json`
-- **Exit Code:** `1`
-- **Verdict:** `INTERFACE_INVALID`
-- **Findings:**
-  - `valid_wasm_header`: `true`
-  - `has_contract_spec`: `true`, `contract_spec_parsed`: `true` (12 functions decoded)
-  - `missing_sep41_exports`: `["burn", "burn_from"]`
-  - `spec_signature_errors`: `["missing 'burn' in contractspecv0", "missing 'burn_from' in contractspecv0"]`
-  - `host_registered`: `false` — `contract declares a non-empty __constructor requiring deployment arguments` (`__constructor(I128)`).
-
-## What This Proves (and What It Does Not Prove)
-
-- **Proven:** `sepcheck41` accurately decodes real third-party `contractspecv0` XDR sections compiled by `soroban-sdk 28.0.0`, distinguishes complete SEP-41 interfaces from partial interfaces lacking `burn`/`burn_from`, avoids parameter-name false positives, and honestly refuses to mark constructor-gated contracts as conformant (`INCONCLUSIVE`, exit code `1`).
-- **Not Yet Proven:** Stateful behavioral conformance (`transfer`, `approve`, `transfer_from`, `burn`, `burn_from`, events, auth) against compiled external `.wasm` binaries that require custom `__constructor` arguments. Supporting declarative constructor/mint provisioning profiles for external `.wasm` targets is tracked as the #1 item in the contributor runway ([CONTRIBUTING.md](../CONTRIBUTING.md)).
+Registration and live probes were skipped for these artifacts. This comparison exercises static inspection of third-party compiled WASM. External stateful behavior and developer feedback remain open evidence.

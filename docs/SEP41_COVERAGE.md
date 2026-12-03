@@ -37,3 +37,9 @@ Reference specification: [SEP-0041 Soroban Token Interface v0.5.2](https://githu
 | `SEP41-CLAWBACK-EVENT` | `clawback` emits `clawback` event with NO concurrent `burn`/`transfer` | Conditional (when `clawback` exists) | `sep41_events::tests`, `sac_parity::run_against_custom_contract` | — |
 | `SEP41-EVENTS-DUAL-FORMAT` | Both single-value/vec and map event formats accepted | Mandatory (v0.5.0+) | `tests/falsifiable_tokens_test.rs::test_reference_tokens_pass_both_event_formats` | `WrongEventPayloadToken` |
 | `SEP41-WASM-SPEC` | `contractspecv0` XDR signatures + 10 exports + 5 live read probes | External WASM Scope | `wasm_loader::inspect_external_wasm_bytes`, `tests/cli_e2e_test.rs` | Malformed / missing-export WASMs |
+
+## Regression checks
+
+- The WASM tests cover missing and duplicate declarations, input and output types and counts, corrupt modules and XDR, missing metadata, and a complete interface that needs constructor arguments.
+- Event tests cover the approve vector and map, extra symbol keys and topics, address order, malformed payloads, muxed ID types and lengths, and real SAC mint and clawback. The host report distinguishes unsupported encodings and ambiguous evidence from invalid required values.
+- The parity regression forces approvals to fail and checks that two later rejections cannot produce an expiry pass. The real SAC and reference tests cover spending at expiration and rejection on the next ledger.

@@ -58,6 +58,26 @@ impl HostCheckOutcome {
         }
     }
 
+    fn event_error(
+        requirement_id: &str,
+        spec_ref: &str,
+        error: crate::sep41_events::EventError,
+    ) -> Self {
+        use crate::sep41_events::EventError;
+        let status = match &error {
+            EventError::Invalid(_) => CheckStatus::Fail,
+            EventError::Unsupported(_) => CheckStatus::Unsupported,
+            EventError::Inconclusive(_) => CheckStatus::Inconclusive,
+        };
+        Self {
+            requirement_id: requirement_id.into(),
+            spec_ref: spec_ref.into(),
+            status,
+            passed: false,
+            detail: error.to_string(),
+        }
+    }
+
     pub fn execution_error(
         requirement_id: &str,
         spec_ref: &str,
@@ -195,6 +215,18 @@ pub fn classify_verdict(checks: &[HostCheckOutcome]) -> OverallVerdict {
     OverallVerdict::BehaviorPass
 }
 
+fn is_auth_rejection(
+    result: Result<
+        Result<(), soroban_sdk::ConversionError>,
+        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+    >,
+) -> bool {
+    use soroban_sdk::xdr::{ScErrorCode, ScErrorType};
+    matches!(result, Err(Ok(error))
+        if error.is_type(ScErrorType::Auth)
+            || (error.is_type(ScErrorType::Context) && error.is_code(ScErrorCode::InvalidAction)))
+}
+
 /// Real Soroban host behavioral conformance runner for SEP-41 tokens.
 /// Executes live contract invocations inside `soroban_sdk::Env` and inspects
 /// actual host state mutations, allowance expiration boundaries, emitted SEP-41
@@ -280,10 +312,10 @@ impl SorobanHostRunner {
                                 ev.format
                             ),
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-TRANSFER-01",
                             "SEP-41#transfer-event",
-                            format!("transfer balances updated but event check failed: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -317,10 +349,10 @@ impl SorobanHostRunner {
                             "SEP-41#transfer",
                             "zero-amount transfer preserved balances and emitted valid transfer(0) event",
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-TRANSFER-ZERO-02",
                             "SEP-41#transfer-event",
-                            format!("zero-amount transfer event invalid: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -354,10 +386,10 @@ impl SorobanHostRunner {
                             "SEP-41#transfer",
                             "self-transfer preserved sender balance and emitted valid transfer event",
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-TRANSFER-SELF-03",
                             "SEP-41#transfer-event",
-                            format!("self-transfer event invalid: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -395,10 +427,10 @@ impl SorobanHostRunner {
                                 ev.format
                             ),
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-APPROVE-04",
                             "SEP-41#approve-event",
-                            format!("approve recorded allowance but event check failed: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -512,10 +544,10 @@ impl SorobanHostRunner {
                             "SEP-41#transfer_from",
                             "transfer_from updated balances, decremented allowance to 100, and emitted valid transfer event",
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-TRANSFER-FROM-08",
                             "SEP-41#transfer-event",
-                            format!("transfer_from state updated but event check failed: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -620,10 +652,10 @@ impl SorobanHostRunner {
                                 ev.format
                             ),
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-BURN-11",
                             "SEP-41#burn-event",
-                            format!("burn decremented balance but event check failed: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -660,10 +692,10 @@ impl SorobanHostRunner {
                             "SEP-41#burn_from",
                             "burn_from decremented balance & allowance and emitted valid burn event",
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-BURN-FROM-12",
                             "SEP-41#burn-event",
-                            format!("burn_from state updated but event check failed: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -790,10 +822,10 @@ impl SorobanHostRunner {
                                 "SAC accepted MuxedAddress(id={muxed_id}) transfer to issuer, debited sender, and emitted CAP-46-6 burn event"
                             ),
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-MUXED-TRANSFER-16",
                             "SEP-41#transfer-muxed",
-                            format!("SAC muxed transfer to issuer emitted invalid event: {reason}"),
+                            reason,
                         ),
                     }
                 } else {
@@ -812,10 +844,10 @@ impl SorobanHostRunner {
                                 "muxed transfer credited underlying address and emitted map event with to_muxed_id={muxed_id}"
                             ),
                         ),
-                        Err(reason) => HostCheckOutcome::fail(
+                        Err(reason) => HostCheckOutcome::event_error(
                             "SEP41-MUXED-TRANSFER-16",
                             "SEP-41#transfer-muxed",
-                            format!("muxed transfer event invalid: {reason}"),
+                            reason,
                         ),
                     }
                 }
@@ -842,44 +874,55 @@ impl SorobanHostRunner {
         spender: &Address,
     ) -> HostConformanceReport {
         let client = TokenClient::new(env, token_id);
+        let state = || {
+            (
+                client.balance(alice),
+                client.balance(bob),
+                client.allowance(alice, spender),
+            )
+        };
         let mut checks = Vec::new();
         let initial_events = env.events().all().events().len();
 
         // 1. transfer auth: requires `from` (alice), rejects no-auth and wrong signer (bob)
         let pre_a = client.balance(alice);
+        let before_rejections = state();
         env.set_auths(&[]);
-        let no_auth_err = client.try_transfer(alice, bob, &10).is_err();
-        let no_auth_preserved = client.balance(alice) == pre_a;
+        let no_auth_err = is_auth_rejection(client.try_transfer(alice, bob, &10));
 
-        let wrong_signer_err = client
-            .mock_auths(&[MockAuth {
-                address: bob,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "transfer",
-                    args: (alice, MuxedAddress::from(bob), 10i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_transfer(alice, bob, &10)
-            .is_err();
+        let no_auth_preserved = state() == before_rejections;
+        let wrong_signer_err = is_auth_rejection(
+            client
+                .mock_auths(&[MockAuth {
+                    address: bob,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "transfer",
+                        args: (alice, MuxedAddress::from(bob), 10i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_transfer(alice, bob, &10),
+        );
 
-        let valid_auth_ok = client
-            .mock_auths(&[MockAuth {
-                address: alice,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "transfer",
-                    args: (alice, MuxedAddress::from(bob), 10i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_transfer(alice, bob, &10)
-            .is_ok()
-            && client.balance(alice) == pre_a - 10;
+        let wrong_signer_preserved = state() == before_rejections;
+        let valid_auth_ok = matches!(
+            client
+                .mock_auths(&[MockAuth {
+                    address: alice,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "transfer",
+                        args: (alice, MuxedAddress::from(bob), 10i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_transfer(alice, bob, &10),
+            Ok(Ok(()))
+        ) && client.balance(alice) == pre_a - 10;
 
         checks.push(
-            if no_auth_err && no_auth_preserved && wrong_signer_err && valid_auth_ok {
+            if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
                 HostCheckOutcome::pass(
                     "SEP41-AUTH-TRANSFER-01",
                     "SEP-41#transfer-auth",
@@ -890,7 +933,7 @@ impl SorobanHostRunner {
                     "SEP41-AUTH-TRANSFER-01",
                     "SEP-41#transfer-auth",
                     format!(
-                        "transfer auth enforcement failed (no_auth_err={no_auth_err}, preserved={no_auth_preserved}, wrong_signer_err={wrong_signer_err}, valid_auth_ok={valid_auth_ok})"
+                        "transfer auth enforcement failed (no_auth_err={no_auth_err}, preserved={no_auth_preserved}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                     ),
                 )
             },
@@ -898,35 +941,40 @@ impl SorobanHostRunner {
 
         // 2. approve auth: requires `from` (alice), rejects no-auth and wrong signer (spender)
         let exp = env.ledger().sequence() + 50;
+        let before_rejections = state();
         env.set_auths(&[]);
-        let no_auth_err = client.try_approve(alice, spender, &100, &exp).is_err();
-        let wrong_signer_err = client
-            .mock_auths(&[MockAuth {
-                address: spender,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "approve",
-                    args: (alice, spender, 100i128, exp).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_approve(alice, spender, &100, &exp)
-            .is_err();
-        let valid_auth_ok = client
-            .mock_auths(&[MockAuth {
-                address: alice,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "approve",
-                    args: (alice, spender, 100i128, exp).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_approve(alice, spender, &100, &exp)
-            .is_ok()
-            && client.allowance(alice, spender) == 100;
+        let no_auth_err = is_auth_rejection(client.try_approve(alice, spender, &100, &exp));
+        let no_auth_preserved = state() == before_rejections;
+        let wrong_signer_err = is_auth_rejection(
+            client
+                .mock_auths(&[MockAuth {
+                    address: spender,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "approve",
+                        args: (alice, spender, 100i128, exp).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_approve(alice, spender, &100, &exp),
+        );
+        let wrong_signer_preserved = state() == before_rejections;
+        let valid_auth_ok = matches!(
+            client
+                .mock_auths(&[MockAuth {
+                    address: alice,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "approve",
+                        args: (alice, spender, 100i128, exp).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_approve(alice, spender, &100, &exp),
+            Ok(Ok(()))
+        ) && client.allowance(alice, spender) == 100;
 
-        checks.push(if no_auth_err && wrong_signer_err && valid_auth_ok {
+        checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
                 "SEP41-AUTH-APPROVE-02",
                 "SEP-41#approve-auth",
@@ -937,42 +985,47 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-APPROVE-02",
                 "SEP-41#approve-auth",
                 format!(
-                    "approve auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, valid_auth_ok={valid_auth_ok})"
+                    "approve auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
 
         // 3. transfer_from auth: requires `spender`, rejects no-auth and token owner (alice)
         let pre_tf_a = client.balance(alice);
+        let before_rejections = state();
         env.set_auths(&[]);
-        let no_auth_err = client.try_transfer_from(spender, alice, bob, &30).is_err();
-        let wrong_signer_err = client
-            .mock_auths(&[MockAuth {
-                address: alice,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "transfer_from",
-                    args: (spender, alice, bob, 30i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_transfer_from(spender, alice, bob, &30)
-            .is_err();
-        let valid_auth_ok = client
-            .mock_auths(&[MockAuth {
-                address: spender,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "transfer_from",
-                    args: (spender, alice, bob, 30i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_transfer_from(spender, alice, bob, &30)
-            .is_ok()
-            && client.balance(alice) == pre_tf_a - 30;
+        let no_auth_err = is_auth_rejection(client.try_transfer_from(spender, alice, bob, &30));
+        let no_auth_preserved = state() == before_rejections;
+        let wrong_signer_err = is_auth_rejection(
+            client
+                .mock_auths(&[MockAuth {
+                    address: alice,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "transfer_from",
+                        args: (spender, alice, bob, 30i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_transfer_from(spender, alice, bob, &30),
+        );
+        let wrong_signer_preserved = state() == before_rejections;
+        let valid_auth_ok = matches!(
+            client
+                .mock_auths(&[MockAuth {
+                    address: spender,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "transfer_from",
+                        args: (spender, alice, bob, 30i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_transfer_from(spender, alice, bob, &30),
+            Ok(Ok(()))
+        ) && client.balance(alice) == pre_tf_a - 30;
 
-        checks.push(if no_auth_err && wrong_signer_err && valid_auth_ok {
+        checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
                 "SEP41-AUTH-TRANSFER-FROM-03",
                 "SEP-41#transfer_from-auth",
@@ -983,42 +1036,47 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-TRANSFER-FROM-03",
                 "SEP-41#transfer_from-auth",
                 format!(
-                    "transfer_from auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, valid_auth_ok={valid_auth_ok})"
+                    "transfer_from auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
 
         // 4. burn auth: requires `from` (alice), rejects no-auth and wrong signer (bob)
         let pre_burn_a = client.balance(alice);
+        let before_rejections = state();
         env.set_auths(&[]);
-        let no_auth_err = client.try_burn(alice, &10).is_err();
-        let wrong_signer_err = client
-            .mock_auths(&[MockAuth {
-                address: bob,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "burn",
-                    args: (alice, 10i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_burn(alice, &10)
-            .is_err();
-        let valid_auth_ok = client
-            .mock_auths(&[MockAuth {
-                address: alice,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "burn",
-                    args: (alice, 10i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_burn(alice, &10)
-            .is_ok()
-            && client.balance(alice) == pre_burn_a - 10;
+        let no_auth_err = is_auth_rejection(client.try_burn(alice, &10));
+        let no_auth_preserved = state() == before_rejections;
+        let wrong_signer_err = is_auth_rejection(
+            client
+                .mock_auths(&[MockAuth {
+                    address: bob,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "burn",
+                        args: (alice, 10i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_burn(alice, &10),
+        );
+        let wrong_signer_preserved = state() == before_rejections;
+        let valid_auth_ok = matches!(
+            client
+                .mock_auths(&[MockAuth {
+                    address: alice,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "burn",
+                        args: (alice, 10i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_burn(alice, &10),
+            Ok(Ok(()))
+        ) && client.balance(alice) == pre_burn_a - 10;
 
-        checks.push(if no_auth_err && wrong_signer_err && valid_auth_ok {
+        checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
                 "SEP41-AUTH-BURN-04",
                 "SEP-41#burn-auth",
@@ -1029,42 +1087,47 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-BURN-04",
                 "SEP-41#burn-auth",
                 format!(
-                    "burn auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, valid_auth_ok={valid_auth_ok})"
+                    "burn auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
 
         // 5. burn_from auth: requires `spender`, rejects no-auth and owner (alice)
         let pre_bf_a = client.balance(alice);
+        let before_rejections = state();
         env.set_auths(&[]);
-        let no_auth_err = client.try_burn_from(spender, alice, &20).is_err();
-        let wrong_signer_err = client
-            .mock_auths(&[MockAuth {
-                address: alice,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "burn_from",
-                    args: (spender, alice, 20i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_burn_from(spender, alice, &20)
-            .is_err();
-        let valid_auth_ok = client
-            .mock_auths(&[MockAuth {
-                address: spender,
-                invoke: &MockAuthInvoke {
-                    contract: token_id,
-                    fn_name: "burn_from",
-                    args: (spender, alice, 20i128).into_val(env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_burn_from(spender, alice, &20)
-            .is_ok()
-            && client.balance(alice) == pre_bf_a - 20;
+        let no_auth_err = is_auth_rejection(client.try_burn_from(spender, alice, &20));
+        let no_auth_preserved = state() == before_rejections;
+        let wrong_signer_err = is_auth_rejection(
+            client
+                .mock_auths(&[MockAuth {
+                    address: alice,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "burn_from",
+                        args: (spender, alice, 20i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_burn_from(spender, alice, &20),
+        );
+        let wrong_signer_preserved = state() == before_rejections;
+        let valid_auth_ok = matches!(
+            client
+                .mock_auths(&[MockAuth {
+                    address: spender,
+                    invoke: &MockAuthInvoke {
+                        contract: token_id,
+                        fn_name: "burn_from",
+                        args: (spender, alice, 20i128).into_val(env),
+                        sub_invokes: &[],
+                    },
+                }])
+                .try_burn_from(spender, alice, &20),
+            Ok(Ok(()))
+        ) && client.balance(alice) == pre_bf_a - 20;
 
-        checks.push(if no_auth_err && wrong_signer_err && valid_auth_ok {
+        checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
                 "SEP41-AUTH-BURN-FROM-05",
                 "SEP-41#burn_from-auth",
@@ -1075,7 +1138,7 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-BURN-FROM-05",
                 "SEP-41#burn_from-auth",
                 format!(
-                    "burn_from auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, valid_auth_ok={valid_auth_ok})"
+                    "burn_from auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
@@ -1235,5 +1298,24 @@ impl SorobanHostRunner {
         );
 
         (ref_rep, bug_rep)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unrelated_errors_as_auth_evidence() {
+        use soroban_sdk::{
+            xdr::{ScErrorCode, ScErrorType},
+            Error,
+        };
+        assert!(is_auth_rejection(Err(Ok(Error::from_type_and_code(
+            ScErrorType::Auth,
+            ScErrorCode::InvalidAction
+        )))));
+        assert!(!is_auth_rejection(Err(Ok(Error::from_contract_error(9)))));
+        assert!(!is_auth_rejection(Ok(Ok(()))));
     }
 }

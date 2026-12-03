@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain with wasm32v1-none target
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
           targets: wasm32v1-none
@@ -26,20 +26,25 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Run Clippy lints
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Run full test suite (unit, host, negative controls, auth, parity, invariants, CLI E2E)
-        run: cargo test --locked
+      - name: Install Stellar CLI 28.1.0
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/stellar.deb" https://github.com/stellar/stellar-cli/releases/download/v28.1.0/stellar-cli_28.1.0_amd64.deb
+          echo "1a7b64706747353d84ecdb6b3fa727aa955e8e9150104731805504c437ea9e41  $RUNNER_TEMP/stellar.deb" | sha256sum -c -
+          sudo dpkg -i "$RUNNER_TEMP/stellar.deb"
 
       - name: Run flagship verification script (includes real WASM build and negative parity exit check)
         run: ./scripts/verify-all.sh
 
       - name: Generate machine-readable flagship JSON and SARIF artifacts
         run: |
+          {
+            git rev-parse HEAD
+            rustc --version
+            cargo --version
+            stellar --version
+            cargo tree --locked -i soroban-sdk --depth 0
+            cargo tree --locked -i stellar-xdr --depth 0
+          } > verification-versions.txt
           REF_WASM="fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm"
           cargo run -q --locked -- verify --wasm "$REF_WASM" --format json --out verify-report.json >/dev/null
           cargo run -q --locked -- compare --format sarif --out compare.sarif.json >/dev/null
@@ -51,4 +56,5 @@ jobs:
           path: |
             verify-report.json
             compare.sarif.json
+            verification-versions.txt
           retention-days: 30

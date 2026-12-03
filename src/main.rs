@@ -1,3 +1,4 @@
+use sepcheck41::host_runner::{CheckStatus, HostConformanceReport, OverallVerdict};
 use sepcheck41::{
     inspect_external_wasm_file, AcceptsPastApproveToken, AcceptsPastApproveTokenClient,
     DefectiveSep41Token, DefectiveSep41TokenClient, MapEventsReferenceToken,
@@ -10,6 +11,7 @@ use soroban_sdk::{
     testutils::{Address as _, Ledger},
     Address, Env,
 };
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -108,9 +110,61 @@ fn emit_output(content: &str, out_path: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+const AUTH_REQUIREMENTS: &[&str] = &[
+    "SEP41-AUTH-TRANSFER-01",
+    "SEP41-AUTH-APPROVE-02",
+    "SEP41-AUTH-TRANSFER-FROM-03",
+    "SEP41-AUTH-BURN-04",
+    "SEP41-AUTH-BURN-FROM-05",
+];
+
+fn exact_mutant_failures(
+    report: &HostConformanceReport,
+    control: &HostConformanceReport,
+    expected: &[&str],
+) -> bool {
+    let control_ids: BTreeSet<_> = control
+        .checks
+        .iter()
+        .map(|c| c.requirement_id.as_str())
+        .collect();
+    let actual_ids: BTreeSet<_> = report
+        .checks
+        .iter()
+        .map(|c| c.requirement_id.as_str())
+        .collect();
+    let expected_count = expected.len();
+    let expected: BTreeSet<_> = expected.iter().copied().collect();
+    let actual: BTreeSet<_> = report
+        .checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Fail)
+        .map(|c| c.requirement_id.as_str())
+        .collect();
+    expected.len() == expected_count
+        && control_ids.len() == control.checks.len()
+        && control
+            .checks
+            .iter()
+            .all(|check| check.status == CheckStatus::Pass && check.passed)
+        && !expected.is_empty()
+        && control.all_passed()
+        && report.verdict == OverallVerdict::BehaviorFail
+        && report.suite_kind == control.suite_kind
+        && actual_ids == control_ids
+        && actual_ids.len() == report.checks.len()
+        && report.checks.iter().all(|c| match c.status {
+            CheckStatus::Pass => c.passed,
+            CheckStatus::Fail => !c.passed,
+            _ => false,
+        })
+        && actual == expected
+}
+
 fn run_isolated_mutant_check<F>(
     name: &str,
-    expected_failed_id: &str,
+    control: &HostConformanceReport,
+    expected: &[&str],
     register_and_mint: F,
 ) -> serde_json::Value
 where
@@ -124,26 +178,26 @@ where
     let spender = Address::generate(&env);
     let id = register_and_mint(&env, &alice);
     let report = SorobanHostRunner::run_behavioral_suite(&env, name, &id, &alice, &bob, &spender);
-    let failed_ids: Vec<String> = report
-        .failed_checks()
-        .into_iter()
-        .map(|c| c.requirement_id.clone())
+    let diagnostics = report.failed_checks();
+    let failed_ids: Vec<_> = diagnostics
+        .iter()
+        .filter(|check| check.status == CheckStatus::Fail)
+        .map(|check| &check.requirement_id)
         .collect();
-    let caught = !report.all_passed() && failed_ids.iter().any(|id| id == expected_failed_id);
     serde_json::json!({
         "target_name": name,
-        "expected_failed_requirement": expected_failed_id,
+        "expected_failed_requirements": expected,
         "actual_failed_requirements": failed_ids,
+        "diagnostics": diagnostics,
         "verdict": report.verdict,
-        "defect_caught": caught
+        "defect_caught": exact_mutant_failures(&report, control, expected)
     })
 }
 
 fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
     // 1. Controls
     let sac_report = SorobanHostRunner::run_against_real_sac();
-    let (ref_report, def_expiry_report) =
-        SorobanHostRunner::run_comparative_reference_vs_defective();
+    let (ref_report, _) = SorobanHostRunner::run_comparative_reference_vs_defective();
 
     let env_map = Env::default();
     env_map.mock_all_auths();
@@ -166,21 +220,43 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
     let mutants = vec![
         run_isolated_mutant_check(
             "DefectiveSep41Token",
-            "SEP41-ALLOWANCE-BOUNDARY-09",
+            &ref_report,
+            &["SEP41-ALLOWANCE-BOUNDARY-09"],
             |env, alice| {
                 let id = env.register(DefectiveSep41Token, ());
                 DefectiveSep41TokenClient::new(env, &id).mint(alice, &1_000);
                 id
             },
         ),
-        run_isolated_mutant_check("MissingEventsToken", "SEP41-TRANSFER-01", |env, alice| {
-            let id = env.register(MissingEventsToken, ());
-            MissingEventsTokenClient::new(env, &id).mint(alice, &1_000);
-            id
-        }),
+        run_isolated_mutant_check(
+            "MissingEventsToken",
+            &ref_report,
+            &[
+                "SEP41-TRANSFER-01",
+                "SEP41-TRANSFER-ZERO-02",
+                "SEP41-TRANSFER-SELF-03",
+                "SEP41-APPROVE-04",
+                "SEP41-TRANSFER-FROM-08",
+                "SEP41-BURN-11",
+                "SEP41-BURN-FROM-12",
+                "SEP41-MUXED-TRANSFER-16",
+            ],
+            |env, alice| {
+                let id = env.register(MissingEventsToken, ());
+                MissingEventsTokenClient::new(env, &id).mint(alice, &1_000);
+                id
+            },
+        ),
         run_isolated_mutant_check(
             "WrongEventPayloadToken",
-            "SEP41-TRANSFER-01",
+            &ref_report,
+            &[
+                "SEP41-TRANSFER-01",
+                "SEP41-TRANSFER-ZERO-02",
+                "SEP41-TRANSFER-SELF-03",
+                "SEP41-TRANSFER-FROM-08",
+                "SEP41-MUXED-TRANSFER-16",
+            ],
             |env, alice| {
                 let id = env.register(WrongEventPayloadToken, ());
                 WrongEventPayloadTokenClient::new(env, &id).mint(alice, &1_000);
@@ -189,7 +265,8 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
         ),
         run_isolated_mutant_check(
             "NegativeAmountToken",
-            "SEP41-NEGATIVE-AMOUNT-13",
+            &ref_report,
+            &["SEP41-NEGATIVE-AMOUNT-13"],
             |env, alice| {
                 let id = env.register(NegativeAmountToken, ());
                 NegativeAmountTokenClient::new(env, &id).mint(alice, &1_000);
@@ -198,7 +275,12 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
         ),
         run_isolated_mutant_check(
             "WrongBalanceMutationToken",
-            "SEP41-TRANSFER-01",
+            &ref_report,
+            &[
+                "SEP41-TRANSFER-01",
+                "SEP41-TRANSFER-SELF-03",
+                "SEP41-MUXED-TRANSFER-16",
+            ],
             |env, alice| {
                 let id = env.register(WrongBalanceMutationToken, ());
                 WrongBalanceMutationTokenClient::new(env, &id).mint(alice, &1_000);
@@ -207,7 +289,8 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
         ),
         run_isolated_mutant_check(
             "WrongAllowanceMutationToken",
-            "SEP41-TRANSFER-FROM-08",
+            &ref_report,
+            &["SEP41-TRANSFER-FROM-08", "SEP41-ALLOWANCE-BOUNDARY-09"],
             |env, alice| {
                 let id = env.register(WrongAllowanceMutationToken, ());
                 WrongAllowanceMutationTokenClient::new(env, &id).mint(alice, &1_000);
@@ -216,7 +299,8 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
         ),
         run_isolated_mutant_check(
             "AcceptsPastApproveToken",
-            "SEP41-APPROVE-PAST-LEDGER-06",
+            &ref_report,
+            &["SEP41-APPROVE-PAST-LEDGER-06"],
             |env, alice| {
                 let id = env.register(AcceptsPastApproveToken, ());
                 AcceptsPastApproveTokenClient::new(env, &id).mint(alice, &1_000);
@@ -248,15 +332,20 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
     };
 
     let controls_ok = sac_report.all_passed() && ref_report.all_passed() && map_report.all_passed();
-    let defects_ok = !def_expiry_report.all_passed()
-        && mutants
-            .iter()
-            .all(|m| m["defect_caught"].as_bool() == Some(true));
-    let auth_ok = auth_sac.all_passed()
-        && auth_ref.all_passed()
-        && !auth_missing.all_passed()
-        && auth_missing.failed_checks().len() == 5;
-    let parity_ok = parity_ref.all_assertions_passed() && !parity_def.all_assertions_passed();
+    let defects_caught = mutants
+        .iter()
+        .filter(|m| m["defect_caught"] == true)
+        .count();
+    let defect_count = mutants.len();
+    let defects_ok = mutants
+        .iter()
+        .all(|m| m["defect_caught"].as_bool() == Some(true));
+    let auth_ok =
+        auth_sac.all_passed() && exact_mutant_failures(&auth_missing, &auth_ref, AUTH_REQUIREMENTS);
+    let parity_ok = parity_ref.all_assertions_passed()
+        && matches!(parity_def.unexpected_failures().as_slice(), [entry] if
+            entry.scenario == "allowance_expiry_enforcement"
+                && entry.status == sepcheck41::ParityStatus::UnexpectedDivergence);
     let wasm_ok = wasm_report
         .as_ref()
         .map(|r| r.passed_interface_check())
@@ -294,9 +383,11 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
 
     let rendered = if opts.format == "markdown" {
         format!(
-            "# sepcheck41 Flagship Verification Report\n\n- **Overall Passed:** {}\n- **Controls (SAC v2, Ref Vec, Ref Map):** {}\n- **Isolated Defects Caught (7/7):** {}\n- **Genuine Authorization Enforcement (SAC, Ref, MissingAuth mutant):** {}\n- **SAC Parity (Reference PASS + Defective FAIL):** {}\n- **External WASM:** {}\n",
+            "# sepcheck41 Flagship Verification Report\n\n- **Overall Passed:** {}\n- **Controls (SAC v2, Ref Vec, Ref Map):** {}\n- **Behavioral Negative Controls Matched ({}/{}):** {}\n- **Genuine Authorization Enforcement (SAC, Ref, MissingAuth mutant):** {}\n- **SAC Parity (Reference PASS + Defective FAIL):** {}\n- **External WASM:** {}\n",
             overall_passed,
             controls_ok,
+            defects_caught,
+            defect_count,
             defects_ok,
             auth_ok,
             parity_ok,
@@ -376,9 +467,7 @@ fn main() -> ExitCode {
             let missing_auth =
                 SorobanHostRunner::run_auth_enforcement_against_missing_auth_mutant();
             let passed = sac_auth.all_passed()
-                && ref_auth.all_passed()
-                && !missing_auth.all_passed()
-                && missing_auth.failed_checks().len() == 5;
+                && exact_mutant_failures(&missing_auth, &ref_auth, AUTH_REQUIREMENTS);
             let rendered = match opts.format {
                 "markdown" => format!(
                     "{}\n---\n\n{}\n---\n\n{}",
@@ -428,7 +517,7 @@ fn main() -> ExitCode {
                     let combined = serde_json::json!({
                         "reference": ref_report,
                         "defective": def_report,
-                        "falsifiable_divergence_proven": ref_report.all_passed() && !def_report.all_passed()
+                        "falsifiable_divergence_proven": exact_mutant_failures(&def_report, &ref_report, &["SEP41-ALLOWANCE-BOUNDARY-09"])
                     });
                     serde_json::to_string_pretty(&combined).unwrap_or_default()
                 }
@@ -437,7 +526,7 @@ fn main() -> ExitCode {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
-            if ref_report.all_passed() && !def_report.all_passed() {
+            if exact_mutant_failures(&def_report, &ref_report, &["SEP41-ALLOWANCE-BOUNDARY-09"]) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(1)
@@ -512,5 +601,28 @@ fn main() -> ExitCode {
             print_usage();
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod mutant_tests {
+    use super::*;
+    use sepcheck41::host_runner::HostCheckOutcome;
+    #[test]
+    fn requires_exact_and_complete_mutant_results() {
+        let pass = |id| HostCheckOutcome::pass(id, "", "");
+        let fail = |id| HostCheckOutcome::fail(id, "", "");
+        let report = |checks| HostConformanceReport::from_checks("fixture", "behavior", checks, 0);
+        let control = report(vec![pass("a"), pass("b")]);
+        let check = |checks| exact_mutant_failures(&report(checks), &control, &["a"]);
+        assert!(check(vec![fail("a"), pass("b")]));
+        assert!(!check(vec![fail("a"), fail("b")]));
+        assert!(!check(vec![pass("a"), pass("b")]));
+        assert!(!check(vec![pass("a"), fail("b")]));
+        assert!(!check(vec![fail("a")]));
+        assert!(!check(vec![fail("a"), pass("a")]));
+        let mut malformed = fail("a");
+        malformed.passed = true;
+        assert!(!check(vec![malformed, pass("b")]));
     }
 }

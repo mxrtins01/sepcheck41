@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "Running SEPCheck41 real Soroban host conformance and merged SAC parity tests..."
-cargo test
-echo "All SEP-41 behavioral conformance and SAC parity checks passed."
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK=$(mktemp -d)
+WORK=$(cd "$WORK" && pwd)
+trap 'rm -rf -- "$WORK"' EXIT
+mkdir "$WORK/tmp"
+export TMPDIR="$WORK/tmp"
+cp -R "$ROOT_DIR"/{rust-toolchain.toml,Cargo.toml,Cargo.lock,docs,src,tests,examples} "$WORK/"
+export CARGO_TARGET_DIR="$ROOT_DIR/target"
+cd "$WORK"
+cargo test --locked

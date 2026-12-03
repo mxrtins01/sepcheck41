@@ -31,6 +31,44 @@ pub struct ParsedSep41Event {
     pub muxed_id_u64: Option<u64>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum EventError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("unsupported event data: {0}")]
+    Unsupported(String),
+    #[error("ambiguous event evidence: {0}")]
+    Inconclusive(String),
+}
+
+fn require_unique_event(
+    events: &[ContractEvent],
+    name: &str,
+    addresses: &[&ScVal],
+) -> Result<(), EventError> {
+    let count = events
+        .iter()
+        .filter(|event| {
+            let ContractEventBody::V0(body) = &event.body;
+            let topics = body.topics.as_slice();
+            topics
+                .first()
+                .is_some_and(|topic| scval_is_symbol(topic, name))
+                && topics
+                    .iter()
+                    .skip(1)
+                    .take(addresses.len())
+                    .eq(addresses.iter().copied())
+        })
+        .count();
+    if count > 1 {
+        return Err(EventError::Inconclusive(format!(
+            "{count} matching {name} events"
+        )));
+    }
+    Ok(())
+}
+
 fn scval_to_i128(val: &ScVal) -> Option<i128> {
     match val {
         ScVal::I128(Int128Parts { hi, lo }) => Some(((*hi as i128) << 64) | (*lo as u128 as i128)),
@@ -62,12 +100,15 @@ fn map_lookup<'a>(entries: &'a [soroban_sdk::xdr::ScMapEntry], key: &str) -> Opt
     })
 }
 
-fn is_valid_muxed_id_val(val: &ScVal) -> (bool, Option<u64>) {
-    match val {
-        ScVal::Void => (false, None),
-        ScVal::U64(id) => (true, Some(*id)),
-        ScVal::String(_) | ScVal::Bytes(_) => (true, None),
-        _ => (false, None),
+fn muxed_id(value: Option<&ScVal>) -> Result<(bool, Option<u64>), EventError> {
+    match value {
+        None | Some(ScVal::Void) => Ok((false, None)),
+        Some(ScVal::U64(id)) => Ok((true, Some(*id))),
+        Some(ScVal::String(_)) => Ok((true, None)),
+        Some(ScVal::Bytes(bytes)) if bytes.len() == 32 => Ok((true, None)),
+        _ => Err(EventError::Invalid(
+            "to_muxed_id must be void, u64, String or BytesN<32>".into(),
+        )),
     }
 }
 
@@ -112,9 +153,10 @@ pub fn validate_approve_event(
     spender: &Address,
     expected_amount: i128,
     expected_live_until: u32,
-) -> Result<ParsedSep41Event, String> {
+) -> Result<ParsedSep41Event, EventError> {
     let expected_from = address_to_scval(env, from);
     let expected_spender = address_to_scval(env, spender);
+    require_unique_event(events, "approve", &[&expected_from, &expected_spender])?;
 
     let mut diagnostics = Vec::new();
     for event in events {
@@ -131,9 +173,9 @@ pub fn validate_approve_event(
         match &v0.data {
             ScVal::Vec(Some(vec)) => {
                 let slice = vec.as_slice();
-                if slice.len() < 2 {
+                if slice.len() != 2 {
                     diagnostics.push(format!(
-                        "approve vec payload had {} elements, expected at least 2",
+                        "approve vec payload had {} elements, expected 2",
                         slice.len()
                     ));
                     continue;
@@ -156,6 +198,12 @@ pub fn validate_approve_event(
             }
             ScVal::Map(Some(map)) => {
                 let entries = map.as_slice();
+                if entries
+                    .iter()
+                    .any(|entry| !matches!(entry.key, ScVal::Symbol(_)))
+                {
+                    return Err(EventError::Invalid("event map keys must be symbols".into()));
+                }
                 let amount = map_lookup(entries, "amount").and_then(scval_to_i128);
                 let live_until = map_lookup(entries, "live_until_ledger").and_then(scval_to_u32);
                 if amount == Some(expected_amount) && live_until == Some(expected_live_until) {
@@ -173,20 +221,20 @@ pub fn validate_approve_event(
                 ));
             }
             other => {
-                diagnostics.push(format!(
+                return Err(EventError::Unsupported(format!(
                     "approve event had unsupported data shape: {other:?}"
-                ));
+                )));
             }
         }
     }
 
     if diagnostics.is_empty() {
-        Err(format!(
+        Err(EventError::Invalid(format!(
             "missing SEP-41 'approve' event (observed {} contract events)",
             events.len()
-        ))
+        )))
     } else {
-        Err(diagnostics.join("; "))
+        Err(EventError::Invalid(diagnostics.join("; ")))
     }
 }
 
@@ -203,9 +251,10 @@ pub fn validate_transfer_event(
     to: &Address,
     expected_amount: i128,
     expected_muxed_id: Option<u64>,
-) -> Result<ParsedSep41Event, String> {
+) -> Result<ParsedSep41Event, EventError> {
     let expected_from = address_to_scval(env, from);
     let expected_to = address_to_scval(env, to);
+    require_unique_event(events, "transfer", &[&expected_from, &expected_to])?;
 
     let mut diagnostics = Vec::new();
     for event in events {
@@ -244,10 +293,14 @@ pub fn validate_transfer_event(
             }
             ScVal::Map(Some(map)) => {
                 let entries = map.as_slice();
+                if entries
+                    .iter()
+                    .any(|entry| !matches!(entry.key, ScVal::Symbol(_)))
+                {
+                    return Err(EventError::Invalid("event map keys must be symbols".into()));
+                }
                 let amount = map_lookup(entries, "amount").and_then(scval_to_i128);
-                let (has_muxed, muxed_u64) = map_lookup(entries, "to_muxed_id")
-                    .map(is_valid_muxed_id_val)
-                    .unwrap_or((false, None));
+                let (has_muxed, muxed_u64) = muxed_id(map_lookup(entries, "to_muxed_id"))?;
                 if amount != Some(expected_amount) {
                     diagnostics.push(format!(
                         "transfer map amount mismatch: got {amount:?}, expected {expected_amount}"
@@ -272,20 +325,20 @@ pub fn validate_transfer_event(
                 });
             }
             other => {
-                diagnostics.push(format!(
+                return Err(EventError::Unsupported(format!(
                     "transfer event had unsupported data shape: {other:?}"
-                ));
+                )));
             }
         }
     }
 
     if diagnostics.is_empty() {
-        Err(format!(
+        Err(EventError::Invalid(format!(
             "missing SEP-41 'transfer' event (observed {} contract events)",
             events.len()
-        ))
+        )))
     } else {
-        Err(diagnostics.join("; "))
+        Err(EventError::Invalid(diagnostics.join("; ")))
     }
 }
 
@@ -298,7 +351,7 @@ pub fn validate_burn_event(
     events: &[ContractEvent],
     from: &Address,
     expected_amount: i128,
-) -> Result<ParsedSep41Event, String> {
+) -> Result<ParsedSep41Event, EventError> {
     validate_single_address_amount_event(
         env,
         events,
@@ -318,7 +371,7 @@ pub fn validate_mint_event(
     events: &[ContractEvent],
     to: &Address,
     expected_amount: i128,
-) -> Result<ParsedSep41Event, String> {
+) -> Result<ParsedSep41Event, EventError> {
     validate_single_address_amount_event(
         env,
         events,
@@ -339,15 +392,15 @@ pub fn validate_clawback_event(
     events: &[ContractEvent],
     from: &Address,
     expected_amount: i128,
-) -> Result<ParsedSep41Event, String> {
+) -> Result<ParsedSep41Event, EventError> {
     for event in events {
         let ContractEventBody::V0(v0) = &event.body;
         if let Some(first) = v0.topics.as_slice().first() {
             if scval_is_symbol(first, "burn") || scval_is_symbol(first, "transfer") {
-                return Err(
+                return Err(EventError::Invalid(
                     "SEP-41 violation: clawback emitted a concurrent 'burn' or 'transfer' event"
                         .to_string(),
-                );
+                ));
             }
         }
     }
@@ -368,8 +421,9 @@ fn validate_single_address_amount_event(
     kind: Sep41EventKind,
     addr: &Address,
     expected_amount: i128,
-) -> Result<ParsedSep41Event, String> {
+) -> Result<ParsedSep41Event, EventError> {
     let expected_addr = address_to_scval(env, addr);
+    require_unique_event(events, topic_name, &[&expected_addr])?;
     let mut diagnostics = Vec::new();
 
     for event in events {
@@ -401,10 +455,18 @@ fn validate_single_address_amount_event(
             }
             ScVal::Map(Some(map)) => {
                 let entries = map.as_slice();
+                if entries
+                    .iter()
+                    .any(|entry| !matches!(entry.key, ScVal::Symbol(_)))
+                {
+                    return Err(EventError::Invalid("event map keys must be symbols".into()));
+                }
                 let amount = map_lookup(entries, "amount").and_then(scval_to_i128);
-                let (has_muxed, muxed_u64) = map_lookup(entries, "to_muxed_id")
-                    .map(is_valid_muxed_id_val)
-                    .unwrap_or((false, None));
+                let (has_muxed, muxed_u64) = if kind == Sep41EventKind::Mint {
+                    muxed_id(map_lookup(entries, "to_muxed_id"))?
+                } else {
+                    (false, None)
+                };
                 if amount == Some(expected_amount) {
                     return Ok(ParsedSep41Event {
                         kind,
@@ -420,20 +482,20 @@ fn validate_single_address_amount_event(
                 ));
             }
             other => {
-                diagnostics.push(format!(
+                return Err(EventError::Unsupported(format!(
                     "{topic_name} event had unsupported data shape: {other:?}"
-                ));
+                )));
             }
         }
     }
 
     if diagnostics.is_empty() {
-        Err(format!(
+        Err(EventError::Invalid(format!(
             "missing SEP-41 '{topic_name}' event (observed {} contract events)",
             events.len()
-        ))
+        )))
     } else {
-        Err(diagnostics.join("; "))
+        Err(EventError::Invalid(diagnostics.join("; ")))
     }
 }
 
@@ -445,6 +507,83 @@ mod tests {
         token::StellarAssetClient,
         Env,
     };
+
+    #[test]
+    fn approve_data_and_topics_are_checked_independently() {
+        use soroban_sdk::xdr::{ContractEventV0, ScMapEntry, ScSymbol};
+        let env = Env::default();
+        let owner = Address::generate(&env);
+        let spender = Address::generate(&env);
+        let symbol = |name: &str| ScVal::Symbol(ScSymbol(name.try_into().unwrap()));
+        let amount = ScVal::I128(Int128Parts { hi: 0, lo: 42 });
+        let topics = vec![
+            symbol("approve"),
+            address_to_scval(&env, &owner),
+            address_to_scval(&env, &spender),
+            symbol("extra"),
+        ];
+        let entry = |name: &str, val| ScMapEntry {
+            key: symbol(name),
+            val,
+        };
+        let check = |data, topics: Vec<ScVal>| {
+            let event = ContractEvent {
+                body: ContractEventBody::V0(ContractEventV0 {
+                    data,
+                    topics: topics.try_into().unwrap(),
+                }),
+                ..Default::default()
+            };
+            validate_approve_event(&env, &[event], &owner, &spender, 42, 150)
+        };
+        let vector = ScVal::Vec(Some(
+            vec![amount.clone(), ScVal::U32(150)].try_into().unwrap(),
+        ));
+        assert!(check(vector.clone(), topics.clone()).is_ok());
+        let mut wrong = topics.clone();
+        wrong.swap(1, 2);
+        assert!(matches!(check(vector, wrong), Err(EventError::Invalid(_))));
+        let map = |entries: Vec<ScMapEntry>| ScVal::Map(Some(entries.try_into().unwrap()));
+        let expiry = entry("live_until_ledger", ScVal::U32(150));
+        assert!(check(
+            map(vec![
+                entry("amount", amount.clone()),
+                entry("extra", ScVal::Void),
+                expiry.clone()
+            ]),
+            topics.clone()
+        )
+        .is_ok());
+        assert!(matches!(
+            check(map(vec![expiry.clone()]), topics.clone()),
+            Err(EventError::Invalid(_))
+        ));
+        assert!(matches!(
+            check(
+                map(vec![entry("amount", ScVal::U32(42)), expiry.clone()]),
+                topics.clone()
+            ),
+            Err(EventError::Invalid(_))
+        ));
+        assert!(matches!(
+            check(
+                map(vec![
+                    entry("amount", ScVal::I128(Int128Parts { hi: 0, lo: 41 })),
+                    expiry
+                ]),
+                topics.clone()
+            ),
+            Err(EventError::Invalid(_))
+        ));
+        assert!(matches!(
+            check(ScVal::Void, topics),
+            Err(EventError::Unsupported(_))
+        ));
+        assert!(muxed_id(Some(&ScVal::U32(7))).is_err());
+        assert_eq!(muxed_id(Some(&ScVal::U64(7))).unwrap(), (true, Some(7)));
+        assert!(muxed_id(Some(&ScVal::Bytes(vec![0u8; 31].try_into().unwrap()))).is_err());
+        assert!(muxed_id(Some(&ScVal::Bytes(vec![0u8; 32].try_into().unwrap()))).is_ok());
+    }
 
     #[test]
     fn validates_real_sac_mint_and_clawback_events() {

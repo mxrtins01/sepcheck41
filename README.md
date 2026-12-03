@@ -13,7 +13,7 @@ Stellar's [SEP-0041](https://github.com/stellar/stellar-protocol/blob/master/eco
 ### Verified
 - **16-Check Live Soroban Host Behavioral Suite (`sac`, `compare`, `verify`):** Executes real invocations inside `soroban-sdk 29.0.1` verifying transfers, zero/self transfers, `approve` overwrites and past-ledger rejections, `transfer_from`, exact `live_until_ledger` expiration boundaries, `burn`, `burn_from`, negative-amount and over-balance rejections, state preservation on failure, metadata, `MuxedAddress` transfers, and **actual XDR event validation** for both SEP-41 v0.5.2 event formats (single-value/vec and map).
 - **5-Check Genuine Authorization Enforcement (`auth`):** Runs **without** `env.mock_all_auths()`, verifying that missing authorization and wrong signers are rejected on `transfer`, `approve`, `transfer_from`, `burn`, and `burn_from`, while exact required signers succeed.
-- **8 Isolated Single-Defect Negative Controls (`verify`, `compare`):** Proves the suite independently catches missing events, wrong event payloads, expired-allowance acceptance, missing `require_auth`, negative amounts, wrong balance mutations, wrong allowance mutations, and past-ledger `approve` acceptance.
+- **Seven Behavioral Negative Controls and One Authorization Control (`verify`):** Checks exact failure sets for missing events, wrong event payloads, expired-allowance acceptance, missing `require_auth`, negative amounts, wrong balance mutations, wrong allowance mutations, and past-ledger `approve` acceptance.
 - **Dual-Execution SAC v2 vs. Custom Token Parity (`parity`):** Runs identical scenarios on both `StellarAssetContract-v2` and a custom SEP-41 contract, preserving raw outcomes, distinguishing documented SAC divergences (`deauthorized_trustline_transfer`, `issuer_clawback`) from unexpected violations, and exiting `1` on unexpected divergence (`parity --defective`).
 - **External `.wasm` Interface & Read-Probe Inspection (`wasm`):** Computes SHA-256 hashes, decodes `contractspecv0` XDR function signatures (by type and arity, avoiding parameter-name false positives), verifies all 10 SEP-41 exports, registers in the Soroban host, and runs 5 live read probes with explicit verdicts (`INTERFACE_VALID`, `INTERFACE_INVALID`, `PARTIAL_VERIFICATION`, `INCONCLUSIVE`, `EXECUTION_ERROR`).
 
@@ -23,10 +23,10 @@ Stellar's [SEP-0041](https://github.com/stellar/stellar-protocol/blob/master/eco
 
 ## Quick Start & Flagship Demonstration
 
-Requires Rust 1.85+ and the `wasm32v1-none` target (`rustup target add wasm32v1-none`).
+The verification script uses Rust 1.95.0, Stellar CLI 28.1.0, and the `wasm32v1-none` target. See [the reproducibility guide](docs/REPRODUCIBILITY.md) for setup.
 
 ```bash
-# 1. Run the single-command flagship verification experiment (fmt, clippy, 46 tests, real WASM build, verify, SARIF, negative parity exit check)
+# 1. Run the single-command flagship verification experiment (formatting, Clippy, tests, real WASM build, verify, SARIF, negative parity exit check)
 ./scripts/verify-all.sh
 
 # 2. Run the flagship CLI directly
@@ -36,14 +36,16 @@ cargo run --locked -- verify --format markdown
 cargo run --locked -- wasm fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm --format json
 ```
 
-### Expected Passing Output (`verify --format markdown`)
+### Expected Output With the Reference WASM
+
+Run `cargo run --locked -- verify --wasm fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm --format markdown`.
 
 ```markdown
 # sepcheck41 Flagship Verification Report
 
 - **Overall Passed:** true
 - **Controls (SAC v2, Ref Vec, Ref Map):** true
-- **Isolated Defects Caught (7/7):** true
+- **Behavioral Negative Controls Matched (7/7):** true
 - **Genuine Authorization Enforcement (SAC, Ref, MissingAuth mutant):** true
 - **SAC Parity (Reference PASS + Defective FAIL):** true
 - **External WASM:** InterfaceValid (sha256=8ed2758c44dcb98879b0264ee7af1e162484f44d27bb70f70c3fbf3aa9db0955)

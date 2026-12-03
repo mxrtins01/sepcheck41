@@ -11,7 +11,7 @@
 Runs the complete end-to-end verification suite in a single command:
 
 - **Controls:** `StellarAssetContract-v2` (16/16 checks), `ReferenceSep41Token` (single-value/vec events, 16/16), and `MapEventsReferenceToken` (map events, 16/16).
-- **Isolated Defects (7 negative controls):** `DefectiveSep41Token`, `MissingEventsToken`, `WrongEventPayloadToken`, `NegativeAmountToken`, `WrongBalanceMutationToken`, `WrongAllowanceMutationToken`, and `AcceptsPastApproveToken`.
+- **Exact failure sets (7 behavioral negative controls):** `DefectiveSep41Token`, `MissingEventsToken`, `WrongEventPayloadToken`, `NegativeAmountToken`, `WrongBalanceMutationToken`, `WrongAllowanceMutationToken`, and `AcceptsPastApproveToken`.
 - **Genuine Authorization Enforcement (no `mock_all_auths`):** `StellarAssetContract-v2` (5/5 PASS), `ReferenceSep41Token` (5/5 PASS), and `MissingAuthToken` (5/5 FAIL).
 - **SAC Parity:** `ReferenceSep41Token` vs SAC v2 (PASS: 2 matches + 2 expected SAC divergences) and `DefectiveSep41Token` vs SAC v2 (FAIL: `UNEXPECTED_DIVERGENCE`).
 - **Optional External WASM (`--wasm <file.wasm>`):** Full `contractspecv0` XDR signature check, export check, host registration, and 5/5 live read probes.

@@ -30,6 +30,8 @@ fn test_wasm_interface_gate_requires_contractspec_and_all_five_read_probes() {
         verdict: WasmVerificationVerdict::InterfaceValid,
         scope_note: "interface + read probes only".to_string(),
         valid_wasm_header: true,
+        wasm_validation_error: None,
+        constructor_input_types: vec![],
         has_contract_spec: true,
         contract_spec_parsed: true,
         spec_functions: vec![],

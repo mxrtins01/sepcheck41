@@ -104,27 +104,28 @@ fn cli_auth_and_flagship_verify_subcommands() {
 #[test]
 fn cli_wasm_loader_rejects_malformed_and_incomplete_wasm() {
     let bin = env!("CARGO_BIN_EXE_sepcheck41");
-    let tmp = std::env::temp_dir().join("sepcheck41_cli_e2e_invalid.wasm");
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path().join("sepcheck41_cli_e2e_invalid.wasm");
     fs::write(&tmp, b"not-a-wasm-module").unwrap();
 
     let out = Command::new(bin)
         .args(["wasm", tmp.to_str().unwrap(), "--format", "json"])
         .output()
         .unwrap();
-    let _ = fs::remove_file(&tmp);
 
     assert_eq!(out.status.code(), Some(1));
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["valid_wasm_header"], false);
     assert_eq!(json["host_registered"], false);
+    assert!(json["wasm_validation_error"].is_string());
     assert_eq!(json["missing_sep41_exports"].as_array().unwrap().len(), 10);
 }
 
 #[test]
 fn cli_sarif_and_out_file_export() {
     let bin = env!("CARGO_BIN_EXE_sepcheck41");
-    let out_file = std::env::temp_dir().join("sepcheck41_compare_sarif.json");
-    let _ = fs::remove_file(&out_file);
+    let dir = tempfile::tempdir().unwrap();
+    let out_file = dir.path().join("sepcheck41_compare_sarif.json");
 
     let out = Command::new(bin)
         .args([
@@ -143,7 +144,6 @@ fn cli_sarif_and_out_file_export() {
     );
     let sarif: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
-    let _ = fs::remove_file(&out_file);
     assert_eq!(sarif["version"], "2.1.0");
     assert!(
         !sarif["runs"][0]["results"].as_array().unwrap().is_empty(),
@@ -178,6 +178,9 @@ fn build_sep41_export_wasm() -> Vec<u8> {
     push_leb_u32(&mut wasm, custom.len() as u32);
     wasm.extend_from_slice(&custom);
 
+    // One empty function with a valid type and body.
+    wasm.extend_from_slice(&[1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0]);
+
     // Export section (id=7) with all 10 SEP-41 functions
     let exports = [
         "allowance",
@@ -193,34 +196,37 @@ fn build_sep41_export_wasm() -> Vec<u8> {
     ];
     let mut exp_sec = Vec::new();
     push_leb_u32(&mut exp_sec, exports.len() as u32);
-    for (idx, name) in exports.iter().enumerate() {
+    for name in exports {
         push_leb_u32(&mut exp_sec, name.len() as u32);
         exp_sec.extend_from_slice(name.as_bytes());
         exp_sec.push(0x00); // func export
-        push_leb_u32(&mut exp_sec, idx as u32);
+        push_leb_u32(&mut exp_sec, 0);
     }
     wasm.push(0x07);
     push_leb_u32(&mut wasm, exp_sec.len() as u32);
     wasm.extend_from_slice(&exp_sec);
+    wasm.extend_from_slice(&[10, 4, 1, 2, 0, 0x0b]);
     wasm
 }
 
 #[test]
 fn cli_wasm_parses_all_ten_sep41_exports_and_handles_cli_errors() {
     let bin = env!("CARGO_BIN_EXE_sepcheck41");
-    let wasm_path = std::env::temp_dir().join("sepcheck41_all_exports_e2e.wasm");
+    let dir = tempfile::tempdir().unwrap();
+    let wasm_path = dir.path().join("sepcheck41_all_exports_e2e.wasm");
     fs::write(&wasm_path, build_sep41_export_wasm()).unwrap();
 
     let out = Command::new(bin)
         .args(["wasm", wasm_path.to_str().unwrap(), "--format", "json"])
         .output()
         .unwrap();
-    let _ = fs::remove_file(&wasm_path);
 
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(json["valid_wasm_header"], true);
     assert_eq!(json["has_contract_spec"], true);
+    assert!(json["wasm_validation_error"].is_null());
+    assert_eq!(json["contract_spec_parsed"], false);
     assert_eq!(json["exported_functions"].as_array().unwrap().len(), 10);
     assert_eq!(json["missing_sep41_exports"].as_array().unwrap().len(), 0);
     assert_eq!(json["live_read_probes_passed"], 0);
