@@ -14,6 +14,16 @@ use soroban_sdk::{
 pub enum ParityExecutionOutcome {
     Succeeded,
     Rejected(String),
+    ExpiredAllowanceSpent {
+        expiration_ledger: u32,
+        spend_ledger: u32,
+        reported_allowance: i128,
+        amount: i128,
+        sender_before: i128,
+        sender_after: i128,
+        recipient_before: i128,
+        recipient_after: i128,
+    },
     Missing,
     ExecutionError(String),
 }
@@ -246,6 +256,55 @@ impl SacParityRunner {
         let custom_token = TokenClient::new(env, custom_id);
         let custom_as_sac_admin = StellarAssetClient::new(env, custom_id);
 
+        #[allow(deprecated)]
+        let protocol = env.ledger().protocol_version();
+        let ledger = env.ledger().sequence();
+        if protocol != 29 || !(1..=u32::MAX - 21).contains(&ledger) {
+            return SacParityMatrix {
+                custom_target: custom_target.to_string(),
+                entries: vec![SacParityEntry::evaluate(
+                    "setup",
+                    ParityExecutionOutcome::Succeeded,
+                    ParityExecutionOutcome::ExecutionError(format!(
+                        "setup: need protocol 29 and room to advance from ledger {ledger}; got protocol {protocol}"
+                    )),
+                    ParityExpectation::MustMatchBothSucceed,
+                    "caller parity preconditions not satisfied",
+                )],
+            };
+        }
+        let initial_custom_a = match custom_token.try_balance(user_a) {
+            Ok(Ok(bal)) if bal >= 500 => bal,
+            Ok(Ok(bal)) => {
+                return SacParityMatrix {
+                    custom_target: custom_target.to_string(),
+                    entries: vec![SacParityEntry::evaluate(
+                        "setup",
+                        ParityExecutionOutcome::Succeeded,
+                        ParityExecutionOutcome::ExecutionError(format!(
+                            "setup: need owner balance >= 500; got {bal}"
+                        )),
+                        ParityExpectation::MustMatchBothSucceed,
+                        "caller parity preconditions not satisfied",
+                    )],
+                };
+            }
+            other => {
+                return SacParityMatrix {
+                    custom_target: custom_target.to_string(),
+                    entries: vec![SacParityEntry::evaluate(
+                        "setup",
+                        ParityExecutionOutcome::Succeeded,
+                        ParityExecutionOutcome::ExecutionError(format!(
+                            "setup: balance(owner) failed: {other:?}"
+                        )),
+                        ParityExpectation::MustMatchBothSucceed,
+                        "caller parity preconditions not satisfied",
+                    )],
+                };
+            }
+        };
+
         let user_b = Address::generate(env);
         let spender = Address::generate(env);
 
@@ -261,9 +320,27 @@ impl SacParityRunner {
             Ok(_) => ParityExecutionOutcome::Rejected("unexpected post-transfer balance".into()),
             Err(e) => ParityExecutionOutcome::Rejected(format!("{e:?}")),
         };
+        let pre_custom_b = match custom_token.try_balance(&user_b) {
+            Ok(Ok(bal)) => bal,
+            other => {
+                return SacParityMatrix {
+                    custom_target: custom_target.to_string(),
+                    entries: vec![SacParityEntry::evaluate(
+                        "setup",
+                        ParityExecutionOutcome::Succeeded,
+                        ParityExecutionOutcome::ExecutionError(format!(
+                            "setup: balance(recipient) failed: {other:?}"
+                        )),
+                        ParityExpectation::MustMatchBothSucceed,
+                        "caller parity preconditions not satisfied",
+                    )],
+                };
+            }
+        };
         let custom_tx = match custom_token.try_transfer(user_a, &user_b, &100) {
             Ok(Ok(()))
-                if custom_token.balance(user_a) == 400 && custom_token.balance(&user_b) == 100 =>
+                if custom_token.try_balance(user_a) == Ok(Ok(initial_custom_a - 100))
+                    && custom_token.try_balance(&user_b) == Ok(Ok(pre_custom_b + 100)) =>
             {
                 ParityExecutionOutcome::Succeeded
             }
@@ -293,13 +370,20 @@ impl SacParityRunner {
                 "unexpected deauthorization result or balances: {result:?}"
             )),
         };
-        let custom_deauth = match custom_token.try_transfer(user_a, &user_b, &50) {
-            Ok(Ok(()))
-                if custom_token.balance(user_a) == 350 && custom_token.balance(&user_b) == 150 =>
+        let deauth_pre_a = custom_token.try_balance(user_a);
+        let deauth_pre_b = custom_token.try_balance(&user_b);
+        let custom_deauth = match (
+            deauth_pre_a,
+            deauth_pre_b,
+            custom_token.try_transfer(user_a, &user_b, &50),
+        ) {
+            (Ok(Ok(pre_a)), Ok(Ok(pre_b)), Ok(Ok(())))
+                if custom_token.try_balance(user_a) == Ok(Ok(pre_a - 50))
+                    && custom_token.try_balance(&user_b) == Ok(Ok(pre_b + 50)) =>
             {
                 ParityExecutionOutcome::Succeeded
             }
-            result => ParityExecutionOutcome::ExecutionError(format!(
+            (_, _, result) => ParityExecutionOutcome::ExecutionError(format!(
                 "unexpected custom transfer result or balances: {result:?}"
             )),
         };
@@ -330,18 +414,19 @@ impl SacParityRunner {
                 "unexpected SAC clawback result: {result:?}"
             )),
         };
-        let custom_claw = match custom_as_sac_admin.try_clawback(&user_b, &40) {
-            Err(Ok(error))
+        let pre_claw_b = custom_token.try_balance(&user_b);
+        let custom_claw = match (pre_claw_b, custom_as_sac_admin.try_clawback(&user_b, &40)) {
+            (Ok(Ok(expected_b)), Err(Ok(error)))
                 if error
                     == soroban_sdk::Error::from_type_and_code(
                         soroban_sdk::xdr::ScErrorType::Context,
                         soroban_sdk::xdr::ScErrorCode::InvalidAction,
                     )
-                    && custom_token.balance(&user_b) == 150 =>
+                    && custom_token.try_balance(&user_b) == Ok(Ok(expected_b)) =>
             {
                 ParityExecutionOutcome::Rejected(format!("{error:?}"))
             }
-            result => ParityExecutionOutcome::ExecutionError(format!(
+            (_, result) => ParityExecutionOutcome::ExecutionError(format!(
                 "unexpected custom clawback result or balance: {result:?}"
             )),
         };
@@ -407,23 +492,36 @@ fn expiry_outcomes(
             && live_before.0.checked_sub(10) == Some(live_after.0)
             && live_before.1.checked_add(10) == Some(live_after.1)
             && matches!(remaining, Ok(Ok(90)));
-        let rejected_as_expected = match &spend {
-            Err(Ok(error)) if index == 0 => {
-                *error == soroban_sdk::Error::from_contract_error(SAC_ALLOWANCE_ERROR)
-            }
-            Err(Ok(_)) => true,
-            _ => false,
+        let rejected_as_expected = if index == 0 {
+            matches!(
+                &spend,
+                Err(Ok(error)) if *error == soroban_sdk::Error::from_contract_error(SAC_ALLOWANCE_ERROR)
+            )
+        } else {
+            crate::host_runner::contract_rejected(&spend)
         };
         let rejected_after_boundary = matches!(expired, Ok(Ok(0)))
             && rejected_as_expected
             && before == after
             && matches!(token.try_allowance(user_a, spender), Ok(Ok(0)));
-        if matches!(approvals[index], Ok(Ok(())))
+        let boundary_verified = matches!(approvals[index], Ok(Ok(())))
             && matches!(initial[index], Ok(Ok(100)))
-            && spent_at_boundary
-            && rejected_after_boundary
-        {
+            && spent_at_boundary;
+        if boundary_verified && rejected_after_boundary {
             ParityExecutionOutcome::Succeeded
+        } else if let (true, Ok(Ok(reported_allowance)), Ok(Ok(()))) =
+            (boundary_verified, expired, &spend)
+        {
+            ParityExecutionOutcome::ExpiredAllowanceSpent {
+                expiration_ledger: exp,
+                spend_ledger: exp + 1,
+                reported_allowance,
+                amount: 10,
+                sender_before: before.0,
+                sender_after: after.0,
+                recipient_before: before.1,
+                recipient_after: after.1,
+            }
         } else {
             ParityExecutionOutcome::Rejected(format!(
                 "approval={:?}, initial={:?}, boundary={:?}, expired={expired:?}, spend={spend:?}, balances={before:?}->{after:?}",

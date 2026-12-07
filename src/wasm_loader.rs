@@ -10,7 +10,7 @@ use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 
-use wasmparser::{ExternalKind, Parser, Payload, Validator};
+use wasmparser::{ExternalKind, Parser, Payload, ValType, Validator};
 
 use ScSpecTypeDef::{Address as SpecAddress, MuxedAddress, String as SpecString, I128, U32};
 
@@ -242,7 +242,7 @@ pub fn inspect_external_wasm_file(path: &Path) -> Result<WasmInspectionReport, S
 
 pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspectionReport {
     let wasm_sha256 = sha256_hex(wasm_bytes);
-    let scope_note = "External WASM inspection verifies WASM validity, contractspecv0 SEP-41 signatures, required exports, Soroban host registration, and 5 read-only probes (decimals, name, symbol, balance, allowance). It does NOT verify stateful mutation conformance for arbitrary uninitialized WASMs.".to_string();
+    let scope_note = "External WASM inspection verifies WASM validity, contractspecv0 SEP-41 signatures, required exports and their WASM ABI, Soroban host registration, and 5 read-only probes (decimals, name, symbol, balance, allowance). It does NOT verify stateful mutation conformance for arbitrary uninitialized WASMs.".to_string();
 
     let valid_wasm_header = wasm_bytes.starts_with(b"\0asm\x01\0\0\0");
     let mut report = WasmInspectionReport {
@@ -268,6 +268,7 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
         live_read_probes_total: 5,
     };
     let mut functions = Vec::new();
+    let mut exports_by_name = std::collections::BTreeMap::new();
     let sections = Parser::new(0)
         .parse_all(wasm_bytes)
         .try_for_each(|section| {
@@ -284,6 +285,7 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
                         let export = export?;
                         if export.kind == ExternalKind::Func {
                             report.exported_functions.push(export.name.to_owned());
+                            exports_by_name.insert(export.name.to_owned(), export.index);
                         }
                     }
                 }
@@ -291,13 +293,17 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
             }
             Ok::<_, wasmparser::BinaryReaderError>(())
         });
-    report.wasm_validation_error = if !valid_wasm_header {
-        Some("invalid WebAssembly magic/version header".into())
+    let module_types = if !valid_wasm_header {
+        report.wasm_validation_error = Some("invalid WebAssembly magic/version header".into());
+        None
     } else {
-        sections
-            .and_then(|()| Validator::new().validate_all(wasm_bytes))
-            .err()
-            .map(|e| e.to_string())
+        match sections.and_then(|()| Validator::new().validate_all(wasm_bytes)) {
+            Ok(types) => Some(types),
+            Err(error) => {
+                report.wasm_validation_error = Some(error.to_string());
+                None
+            }
+        }
     };
     report.missing_sep41_exports = SEP41_SIGNATURES
         .iter()
@@ -334,6 +340,28 @@ pub fn inspect_external_wasm_bytes(label: &str, wasm_bytes: &[u8]) -> WasmInspec
         report
             .spec_signature_errors
             .push("missing contractspecv0 custom section".into());
+    }
+    if let Some(types) = module_types {
+        let expected_exports = SEP41_SIGNATURES
+            .iter()
+            .map(|(name, inputs, _)| (*name, inputs.len()));
+        for (name, arity) in expected_exports {
+            let Some(&index) = exports_by_name.get(name) else {
+                continue;
+            };
+            let function = types
+                .get(types.core_function_at(index))
+                .unwrap()
+                .unwrap_func();
+            // The host ABI encodes each Soroban value as a single i64, including Void.
+            if function.params() != &[ValType::I64; 4][..arity]
+                || function.results() != [ValType::I64]
+            {
+                report.spec_signature_errors.push(format!(
+                    "{name}: exported WASM function must take {arity} i64 values and return one i64"
+                ));
+            }
+        }
     }
     if report.wasm_validation_error.is_some()
         || !report.spec_signature_errors.is_empty()
@@ -523,13 +551,22 @@ mod tests {
             ..Default::default()
         });
         let mut module = b"\0asm\x01\0\0\0".to_vec();
-        module.extend_from_slice(&[1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0]);
+        let mut types = vec![5];
+        for arity in 0..=4 {
+            types.extend([0x60, arity]);
+            types.extend(vec![0x7e; arity as usize]);
+            types.extend([1, 0x7e]);
+        }
+        section(&mut module, 1, &types);
+        let mut functions = vec![11];
+        functions.extend(definitions.iter().map(|f| f.inputs.len() as u8));
+        section(&mut module, 3, &functions);
         let mut exports = vec![11];
-        for function in &definitions {
+        for (index, function) in definitions.iter().enumerate() {
             let name = function.name.0.as_slice();
             exports.push(name.len().try_into().unwrap());
             exports.extend_from_slice(name);
-            exports.extend_from_slice(&[0, 0]);
+            exports.extend_from_slice(&[0, index as u8]);
         }
         fn section(module: &mut Vec<u8>, kind: u8, payload: &[u8]) {
             module.push(kind);
@@ -542,7 +579,9 @@ mod tests {
             module.extend_from_slice(payload);
         }
         section(&mut module, 7, &exports);
-        section(&mut module, 10, &[1, 2, 0, 0x0b]);
+        let mut code = vec![11];
+        code.extend([4, 0, 0x42, 0, 0x0b].repeat(11));
+        section(&mut module, 10, &code);
         let missing_spec = inspect_external_wasm_bytes("no-spec", &module);
         assert_eq!(
             missing_spec.verdict,
@@ -567,6 +606,21 @@ mod tests {
         assert_eq!(report.constructor_input_types, ["I128"]);
         assert!(!report.host_registered);
         assert!(report.live_read_probes.is_empty());
+
+        // Same XDR, but allowance now exports a function of arity zero.
+        functions[1] = 0;
+        let mut wrong = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut wrong, 1, &types);
+        section(&mut wrong, 3, &functions);
+        section(&mut wrong, 7, &exports);
+        section(&mut wrong, 10, &code);
+        section(&mut wrong, 0, &spec);
+        let report = inspect_external_wasm_bytes("wrong export", &wrong);
+        assert_eq!(report.verdict, WasmVerificationVerdict::InterfaceInvalid);
+        assert!(report
+            .spec_signature_errors
+            .iter()
+            .any(|e| e.starts_with("allowance: exported WASM")));
     }
 
     #[test]

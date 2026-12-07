@@ -13,6 +13,8 @@ jobs:
   verify:
     name: Build, Test, and Flagship Verification
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,29 +34,26 @@ jobs:
           echo "1a7b64706747353d84ecdb6b3fa727aa955e8e9150104731805504c437ea9e41  $RUNNER_TEMP/stellar.deb" | sha256sum -c -
           sudo dpkg -i "$RUNNER_TEMP/stellar.deb"
 
-      - name: Run flagship verification script (includes real WASM build and negative parity exit check)
-        run: ./scripts/verify-all.sh
+      - name: Run flagship and independently verify the reports
+        run: ./scripts/verify-all.sh "$RUNNER_TEMP/sepcheck41-evidence"
 
-      - name: Generate machine-readable flagship JSON and SARIF artifacts
+      - name: Record source, environment and output hashes
+        working-directory: ${{ runner.temp }}/sepcheck41-evidence
         run: |
           {
-            git rev-parse HEAD
-            rustc --version
-            cargo --version
+            git -C "$GITHUB_WORKSPACE" rev-parse HEAD
+            rustc +1.95.0 --version
+            cargo +1.95.0 --version
             stellar --version
-            cargo tree --locked -i soroban-sdk --depth 0
-            cargo tree --locked -i stellar-xdr --depth 0
+            cargo +1.95.0 tree --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --locked -i soroban-sdk --depth 0
+            cargo +1.95.0 tree --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --locked -i soroban-env-host --depth 0
           } > verification-versions.txt
-          REF_WASM="fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm"
-          cargo run -q --locked -- verify --wasm "$REF_WASM" --format json --out verify-report.json >/dev/null
-          cargo run -q --locked -- compare --format sarif --out compare.sarif.json >/dev/null
+          sha256sum *.json *.wasm verification-versions.txt > SHA256SUMS
 
-      - name: Upload verification reports
+      - name: Upload verified reports and WASM
         uses: actions/upload-artifact@v4
         with:
           name: sepcheck41-verification-reports
-          path: |
-            verify-report.json
-            compare.sarif.json
-            verification-versions.txt
+          path: ${{ runner.temp }}/sepcheck41-evidence/
+          if-no-files-found: error
           retention-days: 30

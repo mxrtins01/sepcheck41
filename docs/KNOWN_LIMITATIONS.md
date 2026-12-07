@@ -1,32 +1,27 @@
-# Known Limitations
+# Known limitations
 
-`sepcheck41` is intentionally narrow and reports explicit verdicts rather than overclaiming coverage. The following limitations are known and documented:
+## Host and provisioning
 
-1. **External `.wasm` provisioning is outside the CLI**
-   - `sepcheck41 wasm <file.wasm>` validates the WASM module, `contractspecv0` XDR declarations and all 10 required function exports. Where the static checks pass and no constructor inputs are declared, it attempts Soroban host registration and five read-only probes (`decimals`, `name`, `symbol`, `balance`, `allowance`).
-   - Arbitrary external `.wasm` contracts that declare a non-empty `__constructor` (such as OpenZeppelin Stellar Contracts fungible tokens) require contract-specific constructor arguments and, when the required signatures and exports are present, are classified as `INCONCLUSIVE` rather than passed or silently skipped.
-   - The flagship CLI runs the 16 behavioral checks against in-process SAC v2 and Rust fixture contracts. A separate local experiment ran those checks and the authorization suite on one explicitly provisioned OpenZeppelin WASM. [External inspection and stateful experiment](EXTERNAL_VALIDATION.md)
+The Rust runner targets SDK and host 29.0.1 on local Protocol 29. The scripts use Rust 1.95.0, Stellar CLI 28.1.0 and Stellar XDR 28.0.0. Protocol 30, live RPC, transaction execution and mainnet compatibility are outside the evidence. [Reproduction](REPRODUCIBILITY.md)
 
-2. **SAC v2 Non-Issuer Classic `G...` Muxed Transfers in In-Memory Host:**
-   - In the in-memory environment, `register_stellar_asset_contract_v2` creates the asset issuer's classic account (`G...`). The harness funds its test holder by minting through the SAC. Arbitrary generated `G...` accounts lack pre-existing classic trustline entries.
-   - `SEP41-MUXED-TRANSFER-16` tests full non-issuer `MuxedAddress` transfers (debit + credit + map event with `to_muxed_id`) against custom SEP-41 tokens, and tests `MuxedAddress` ABI acceptance + debit + CAP-46-6 `burn` event against `StellarAssetContract-v2` using the initialized issuer account.
+A caller supplies the token, typed constructor or initialization calls, funding, distinct test actors, and the starting ledger. The behavioral suite advances the ledger and mutates the supplied environment. Use fresh environments for behavior and authorization. The checks assume unpaused actors who can transfer, approve and burn over the sampled amounts. [Rust setup](CLI_GUIDE.md#use-the-rust-runner-with-your-integration-tests)
 
-3. **Authorization Scope:**
-   - `sepcheck41 auth` verifies Soroban host authorization enforcement (`require_auth`) using `env.set_auths(&[])` and targeted `MockAuth` invocations (never `mock_all_auths`).
-   - Custom smart-account `__check_auth` contracts, Ed25519 signature verification over live network transactions, and multi-hop cross-contract sub-invocations are not yet tested.
+## WASM
 
-4. **Protocol & SDK Scope:**
-   - Tested on local protocol 29 with Soroban SDK and host 29.0.1, Stellar XDR 28.0.0, Rust and Cargo 1.95.0, and Stellar CLI 28.1.0. SDK 30 fixture builds and Protocol 30 runtime behavior remain unverified. [Toolchain details](REPRODUCIBILITY.md)
-   - Host scenarios run locally in `soroban_sdk::Env` without live RPC. Initial toolchain installation and dependency downloads can require network access.
+The CLI checks the module, declared XDR signatures, exported function names and core WASM ABI. With no required constructor inputs it attempts local registration and five typed reads. These reads do not assert balance or allowance values, state transitions, authorization or events. The static and read paths may pass a binary with broken mutation logic. A well-formed interface with required constructor inputs produces `INCONCLUSIVE`.
 
-5. **Legacy Mock Simulator Modules:**
-   - `src/token_runner.rs`, `src/types.rs`, `src/events.rs`, and `src/reporter.rs` are retained for backward compatibility with early unit tests (`tests/sep41_test.rs`). They are **not** used by the flagship Soroban host conformance suite (`verify`, `sac`, `auth`, `compare`, `parity`, `wasm`).
+One explicitly provisioned OpenZeppelin pausable binary passed both local Rust suites in the initial unpaused state. This covers that artifact and those inputs. [External validation](EXTERNAL_VALIDATION.md)
 
+## Behavior, authorization and events
 
-## Evidence limits
+The fixed cases sample balances and allowances. They do not measure total supply across arbitrary accounts, general mint or clawback behavior, generated sequences, or every amount and expiration combination. Because SEP-41 does not standardize error codes, the negative state cases accept both typed contract errors (`#[contracterror]`) and Soroban contract panic/assert traps (`WasmVm/InvalidAction`, `Context/InvalidAction`, `InvokeError::Abort`), while rejecting `Auth`, `Budget`, `Storage`, and conversion errors and verifying that sampled state is preserved. Fixture and SAC tests match exact implementation-specific codes separately.
 
-- The WASM gate checks declared XDR signatures and exported names. Its runtime coverage is limited to five read calls. It does not check mutation, authorization or event behavior.
-- A provisioning profile would need to tie typed constructor arguments and funding calls to a WASM hash, ledger/protocol and explicit signer policy. Independent validation of such a profile belongs before adding a stateful verdict.
-- The behavioral invariants cover balances and allowances of fixture accounts. SEP-41 supplies no standard total-supply method. The suite cannot infer total supply across arbitrary accounts or run property-based sequences.
-- The authorization suite uses matched calls and checks rollback. The pinned host can surface missing authorization as a generic `Context/InvalidAction` error. That error alone cannot identify the cause on arbitrary contracts.
-- SAC parity compares four local scenarios. Trustline deauthorization and issuer clawback are intentional SAC differences. Tests do not reproduce network transaction or classic trustline lifecycle behavior.
+The authorization suite exercises missing, wrong and correct root authorization for five operations. It checks whether the successful call actually consumed the expected root auth entry. The host sometimes reports missing auth as `Context/InvalidAction`. A failed call on its own cannot establish the cause. Custom `__check_auth`, real signatures, source-account settings and nested authorization are outside this suite.
+
+The event checks use successful contract events attributed to the test token. More than one matching event makes a scenario inconclusive. The numeric muxed-address case requires the exact ID. The suite does not exercise legacy memo interoperability with a real classic trustline.
+
+## Stellar Asset Contract
+
+The SAC muxed test sends to the initialized issuer. The expected result is sender debit and a burn event, whereas the custom-token test checks recipient credit and a transfer event with the numeric muxed ID. Funded non-issuer classic trustlines remain outside the muxed case. The CLI `parity` command runs four scenarios using built-in fixtures; Rust callers can run the same four scenarios against their own provisioned token via `SacParityRunner::run_against_custom_contract`. Deauthorization and issuer clawback are SAC-specific cases.
+
+The legacy Rust simulator tests still exist for callers of the older modules. Their results are not Soroban host evidence.

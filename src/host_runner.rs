@@ -3,9 +3,12 @@ use crate::sep41_events::{
 };
 use serde::{Deserialize, Serialize};
 use soroban_sdk::{
-    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke, MuxedAddress as _},
+    testutils::{
+        Address as _, AuthorizedFunction, Events, Ledger, MockAuth, MockAuthInvoke,
+        MuxedAddress as _,
+    },
     token::{Client as TokenClient, StellarAssetClient},
-    Address, Env, IntoVal, MuxedAddress,
+    Address, Env, IntoVal, MuxedAddress, Symbol, Val,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +124,7 @@ impl HostConformanceReport {
 
     pub fn all_passed(&self) -> bool {
         self.verdict == OverallVerdict::BehaviorPass
+            && classify_verdict(&self.checks) == OverallVerdict::BehaviorPass
     }
 
     pub fn failed_checks(&self) -> Vec<&HostCheckOutcome> {
@@ -197,6 +201,12 @@ pub fn classify_verdict(checks: &[HostCheckOutcome]) -> OverallVerdict {
     if checks.is_empty() {
         return OverallVerdict::Inconclusive;
     }
+    if checks
+        .iter()
+        .any(|c| c.passed != (c.status == CheckStatus::Pass))
+    {
+        return OverallVerdict::ExecutionError;
+    }
     if checks.iter().any(|c| c.status == CheckStatus::Fail) {
         return OverallVerdict::BehaviorFail;
     }
@@ -215,12 +225,96 @@ pub fn classify_verdict(checks: &[HostCheckOutcome]) -> OverallVerdict {
     OverallVerdict::BehaviorPass
 }
 
-fn is_auth_rejection(
-    result: Result<
-        Result<(), soroban_sdk::ConversionError>,
-        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
-    >,
+type Invocation<T, Conversion = soroban_sdk::ConversionError> =
+    Result<Result<T, Conversion>, Result<soroban_sdk::Error, soroban_sdk::InvokeError>>;
+
+fn read_amount(method: &str, result: Invocation<i128, soroban_sdk::Error>) -> Result<i128, String> {
+    match result {
+        Ok(Ok(amount)) if amount >= 0 => Ok(amount),
+        other => Err(format!(
+            "{method} did not return a nonnegative amount: {other:?}"
+        )),
+    }
+}
+
+pub(crate) fn contract_rejected(result: &Invocation<()>) -> bool {
+    use soroban_sdk::{
+        xdr::{ScErrorCode, ScErrorType},
+        InvokeError,
+    };
+    match result {
+        Err(Ok(error)) => {
+            error.is_type(ScErrorType::Contract)
+                || (error.is_type(ScErrorType::WasmVm) && error.is_code(ScErrorCode::InvalidAction))
+                || (error.is_type(ScErrorType::Context)
+                    && error.is_code(ScErrorCode::InvalidAction))
+        }
+        Err(Err(InvokeError::Abort)) => true,
+        _ => false,
+    }
+}
+
+fn checked_host_report(
+    target: &str,
+    suite: &str,
+    run: impl FnOnce() -> Result<HostConformanceReport, String>,
+) -> HostConformanceReport {
+    run().unwrap_or_else(|detail| {
+        HostConformanceReport::from_checks(
+            target,
+            suite,
+            vec![HostCheckOutcome::execution_error(
+                "HARNESS-EXECUTION",
+                "sepcheck41",
+                detail,
+            )],
+            0,
+        )
+    })
+}
+
+fn validate_setup(
+    env: &Env,
+    client: &TokenClient,
+    alice: &Address,
+    bob: &Address,
+    spender: &Address,
+) -> Result<(i128, i128), String> {
+    #[allow(deprecated)]
+    let protocol = env.ledger().protocol_version();
+    let ledger = env.ledger().sequence();
+    if protocol != 29 || !(1..=u32::MAX - 76).contains(&ledger) {
+        return Err(format!("setup: need protocol 29 and room to advance from ledger {ledger}; got protocol {protocol}"));
+    }
+    if alice == bob || alice == spender || bob == spender {
+        return Err("setup: owner, recipient and spender must be distinct".into());
+    }
+    let owner = read_amount("setup balance(owner)", client.try_balance(alice))?;
+    let recipient = read_amount("setup balance(recipient)", client.try_balance(bob))?;
+    let allowance = read_amount("setup allowance", client.try_allowance(alice, spender))?;
+    if owner < 1_000 || recipient != 0 || allowance != 0 {
+        return Err(format!("setup: need owner >= 1000, recipient = 0 and allowance = 0; got ({owner}, {recipient}, {allowance})"));
+    }
+    Ok((owner, recipient))
+}
+
+fn exact_root_auth(
+    env: &Env,
+    result: Invocation<()>,
+    signer: &Address,
+    token: &Address,
+    method: &str,
+    args: soroban_sdk::Vec<Val>,
 ) -> bool {
+    matches!(result, Ok(Ok(())))
+        && matches!(env.auths().as_slice(), [(address, invocation)]
+        if address == signer && invocation.sub_invocations.is_empty()
+            && invocation.function == AuthorizedFunction::Contract((
+                token.clone(), Symbol::new(env, method), args,
+            )))
+}
+
+fn is_auth_rejection(result: Invocation<()>) -> bool {
     use soroban_sdk::xdr::{ScErrorCode, ScErrorType};
     matches!(result, Err(Ok(error))
         if error.is_type(ScErrorType::Auth)
@@ -275,26 +369,59 @@ impl SorobanHostRunner {
         muxed_recipient: &MuxedAddress,
         expect_muxed_recipient_credit: bool,
     ) -> HostConformanceReport {
+        checked_host_report(target_name, "behavioral", || {
+            Self::execute_behavioral(
+                env,
+                target_name,
+                token_id,
+                alice,
+                bob,
+                spender,
+                muxed_recipient,
+                expect_muxed_recipient_credit,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_behavioral(
+        env: &Env,
+        target_name: &str,
+        token_id: &Address,
+        alice: &Address,
+        bob: &Address,
+        spender: &Address,
+        muxed_recipient: &MuxedAddress,
+        expect_muxed_recipient_credit: bool,
+    ) -> Result<HostConformanceReport, String> {
         let client = TokenClient::new(env, token_id);
+        let balance = |address| read_amount("balance", client.try_balance(address));
+        let allowance = || read_amount("allowance", client.try_allowance(alice, spender));
         let mut checks = Vec::new();
         let mut total_events: usize = 0;
 
         // 1. SEP41-TRANSFER-01: Direct transfer mutates balances and emits SEP-41 transfer event
-        let start_alice = client.balance(alice);
-        let start_bob = client.balance(bob);
+        let (start_alice, start_bob) = validate_setup(env, &client, alice, bob, spender)?;
+        let muxed_base = muxed_recipient.address();
+        let muxed_id = muxed_recipient
+            .id()
+            .ok_or("setup: muxed recipient must carry an ID")?;
+        if &muxed_base == alice || &muxed_base == bob || &muxed_base == spender {
+            return Err("setup: muxed base must be separate from the scenario actors".into());
+        }
         let tx_res = client.try_transfer(alice, bob, &100);
         let tx_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += tx_events.len();
         let check1 = match tx_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-TRANSFER-01",
                 "SEP-41#transfer",
-                format!("direct transfer unexpectedly failed: {e:?}"),
+                format!("direct transfer unexpectedly failed: {other:?}"),
             ),
-            Ok(_) => {
-                let end_alice = client.balance(alice);
-                let end_bob = client.balance(bob);
-                if end_alice != start_alice - 100 || end_bob != start_bob + 100 {
+            _ => {
+                let end_alice = balance(alice)?;
+                let end_bob = balance(bob)?;
+                if end_alice != start_alice - 100 || start_bob.checked_add(100) != Some(end_bob) {
                     HostCheckOutcome::fail(
                         "SEP41-TRANSFER-01",
                         "SEP-41#transfer",
@@ -324,19 +451,19 @@ impl SorobanHostRunner {
         checks.push(check1);
 
         // 2. SEP41-TRANSFER-ZERO-02: Zero-amount transfer preserves balances and emits transfer event
-        let pre_a = client.balance(alice);
-        let pre_b = client.balance(bob);
+        let pre_a = balance(alice)?;
+        let pre_b = balance(bob)?;
         let zero_res = client.try_transfer(alice, bob, &0);
         let zero_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += zero_events.len();
         let check2 = match zero_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-TRANSFER-ZERO-02",
                 "SEP-41#transfer",
-                format!("zero-amount transfer failed: {e:?}"),
+                format!("zero-amount transfer failed: {other:?}"),
             ),
-            Ok(_) => {
-                if client.balance(alice) != pre_a || client.balance(bob) != pre_b {
+            _ => {
+                if balance(alice)? != pre_a || balance(bob)? != pre_b {
                     HostCheckOutcome::fail(
                         "SEP41-TRANSFER-ZERO-02",
                         "SEP-41#transfer",
@@ -361,18 +488,18 @@ impl SorobanHostRunner {
         checks.push(check2);
 
         // 3. SEP41-TRANSFER-SELF-03: Self-transfer preserves balance and emits transfer event
-        let pre_self = client.balance(alice);
+        let pre_self = balance(alice)?;
         let self_res = client.try_transfer(alice, alice, &25);
         let self_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += self_events.len();
         let check3 = match self_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-TRANSFER-SELF-03",
                 "SEP-41#transfer",
-                format!("self-transfer failed: {e:?}"),
+                format!("self-transfer failed: {other:?}"),
             ),
-            Ok(_) => {
-                let post_self = client.balance(alice);
+            _ => {
+                let post_self = balance(alice)?;
                 if post_self != pre_self {
                     HostCheckOutcome::fail(
                         "SEP41-TRANSFER-SELF-03",
@@ -403,13 +530,13 @@ impl SorobanHostRunner {
         let app_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += app_events.len();
         let check4 = match app_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-APPROVE-04",
                 "SEP-41#approve",
-                format!("approve(250, {exp_ledger}) failed: {e:?}"),
+                format!("approve(250, {exp_ledger}) failed: {other:?}"),
             ),
-            Ok(_) => {
-                let allowed = client.allowance(alice, spender);
+            _ => {
+                let allowed = allowance()?;
                 if allowed != 250 {
                     HostCheckOutcome::fail(
                         "SEP41-APPROVE-04",
@@ -440,17 +567,19 @@ impl SorobanHostRunner {
 
         // 5. SEP41-APPROVE-OVERWRITE-05: Approve overwrites (does not add); amount=0 with past ledger revokes
         let past_ledger = env.ledger().sequence().saturating_sub(1);
-        let overwrite_ok = client
-            .try_approve(alice, spender, &300, &exp_ledger)
-            .is_ok()
-            && client.allowance(alice, spender) == 300;
-        let revoke_ok = client.try_approve(alice, spender, &0, &past_ledger).is_ok()
-            && client.allowance(alice, spender) == 0;
+        let overwrite_ok = matches!(
+            client.try_approve(alice, spender, &300, &exp_ledger),
+            Ok(Ok(()))
+        ) && allowance()? == 300;
+        let revoke_ok = matches!(
+            client.try_approve(alice, spender, &0, &past_ledger),
+            Ok(Ok(()))
+        ) && allowance()? == 0;
         // Restore allowance to 250 for subsequent transfer_from checks
-        let restore_ok = client
-            .try_approve(alice, spender, &250, &exp_ledger)
-            .is_ok()
-            && client.allowance(alice, spender) == 250;
+        let restore_ok = matches!(
+            client.try_approve(alice, spender, &250, &exp_ledger),
+            Ok(Ok(()))
+        ) && allowance()? == 250;
         checks.push(if overwrite_ok && revoke_ok && restore_ok {
             HostCheckOutcome::pass(
                 "SEP41-APPROVE-OVERWRITE-05",
@@ -468,14 +597,14 @@ impl SorobanHostRunner {
         });
 
         // 6. SEP41-APPROVE-PAST-LEDGER-06: Approve with amount > 0 and live_until_ledger < current_ledger must fail
-        let pre_past_allowance = client.allowance(alice, spender);
+        let pre_past_allowance = allowance()?;
         let past_res = client.try_approve(alice, spender, &50, &past_ledger);
-        let post_past_allowance = client.allowance(alice, spender);
-        if past_res.is_ok() {
+        let post_past_allowance = allowance()?;
+        if matches!(past_res, Ok(Ok(()))) {
             // Restore allowance so downstream transfer_from checks remain isolated from this defect.
             let _ = client.try_approve(alice, spender, &250, &exp_ledger);
         }
-        checks.push(if past_res.is_err() && post_past_allowance == pre_past_allowance {
+        checks.push(if contract_rejected(&past_res) && post_past_allowance == pre_past_allowance {
             HostCheckOutcome::pass(
                 "SEP41-APPROVE-PAST-LEDGER-06",
                 "SEP-41#approve",
@@ -486,17 +615,17 @@ impl SorobanHostRunner {
                 "SEP41-APPROVE-PAST-LEDGER-06",
                 "SEP-41#approve",
                 format!(
-                    "expected rejection for past live_until_ledger={past_ledger} (rejected={}, allowance {pre_past_allowance}->{post_past_allowance})",
-                    past_res.is_err()
+                    "expected rejection for past live_until_ledger={past_ledger} (result={past_res:?}, rejected={}, allowance {pre_past_allowance}->{post_past_allowance})",
+                    contract_rejected(&past_res)
                 ),
             )
         });
 
         // 7. SEP41-APPROVE-NEGATIVE-07: Negative approve amount must fail without mutating allowance
-        let pre_neg_app = client.allowance(alice, spender);
+        let pre_neg_app = allowance()?;
         let neg_app_res = client.try_approve(alice, spender, &-10, &exp_ledger);
-        let post_neg_app = client.allowance(alice, spender);
-        checks.push(if neg_app_res.is_err() && post_neg_app == pre_neg_app {
+        let post_neg_app = allowance()?;
+        checks.push(if contract_rejected(&neg_app_res) && post_neg_app == pre_neg_app {
             HostCheckOutcome::pass(
                 "SEP41-APPROVE-NEGATIVE-07",
                 "SEP-41#approve",
@@ -508,27 +637,27 @@ impl SorobanHostRunner {
                 "SEP-41#approve",
                 format!(
                     "negative approve was not rejected cleanly (rejected={}, allowance {pre_neg_app}->{post_neg_app})",
-                    neg_app_res.is_err()
+                    contract_rejected(&neg_app_res)
                 ),
             )
         });
 
         // 8. SEP41-TRANSFER-FROM-08: transfer_from updates balances, decrements allowance, emits transfer event
-        let pre_tf_alice = client.balance(alice);
-        let pre_tf_bob = client.balance(bob);
+        let pre_tf_alice = balance(alice)?;
+        let pre_tf_bob = balance(bob)?;
         let tf_res = client.try_transfer_from(spender, alice, bob, &150);
         let tf_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += tf_events.len();
         let check8 = match tf_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-TRANSFER-FROM-08",
                 "SEP-41#transfer_from",
-                format!("transfer_from(150) failed: {e:?}"),
+                format!("transfer_from(150) failed: {other:?}"),
             ),
-            Ok(_) => {
-                let rem_allow = client.allowance(alice, spender);
-                let bal_ok = client.balance(alice) == pre_tf_alice - 150
-                    && client.balance(bob) == pre_tf_bob + 150;
+            _ => {
+                let rem_allow = allowance()?;
+                let bal_ok = pre_tf_alice.checked_sub(150) == Some(balance(alice)?)
+                    && pre_tf_bob.checked_add(150) == Some(balance(bob)?);
                 if !bal_ok || rem_allow != 100 {
                     HostCheckOutcome::fail(
                         "SEP41-TRANSFER-FROM-08",
@@ -559,16 +688,24 @@ impl SorobanHostRunner {
         // At ledger == exp_ledger: allowance must STILL be valid (100) and spendable (spend 20 -> 80).
         // At ledger == exp_ledger + 1: allowance must return 0 AND transfer_from must FAIL.
         env.ledger().with_mut(|l| l.sequence_number = exp_ledger);
-        let at_boundary_allow = client.allowance(alice, spender);
-        let at_boundary_spend_ok = client.try_transfer_from(spender, alice, bob, &20).is_ok()
-            && client.allowance(alice, spender) == 80;
+        let at_boundary_allow = allowance()?;
+        let live_before = (balance(alice)?, balance(bob)?);
+        let live_spend = client.try_transfer_from(spender, alice, bob, &20);
+        let live_after = (balance(alice)?, balance(bob)?);
+        let at_boundary_spend_ok = matches!(live_spend, Ok(Ok(())))
+            && allowance()? == 80
+            && live_before.0.checked_sub(20) == Some(live_after.0)
+            && live_before.1.checked_add(20) == Some(live_after.1);
 
         env.ledger()
             .with_mut(|l| l.sequence_number = exp_ledger + 1);
-        let expired_allow = client.allowance(alice, spender);
-        let pre_exp_bob = client.balance(bob);
-        let expired_spend_rejected = client.try_transfer_from(spender, alice, bob, &10).is_err()
-            && client.balance(bob) == pre_exp_bob;
+        let expired_allow = allowance()?;
+        let before_expired = (balance(alice)?, balance(bob)?);
+        let expired_spend = client.try_transfer_from(spender, alice, bob, &10);
+        let after_expired = (balance(alice)?, balance(bob)?);
+        let expired_spend_rejected = contract_rejected(&expired_spend)
+            && before_expired == after_expired
+            && allowance()? == 0;
         checks.push(
             if at_boundary_allow == 100
                 && at_boundary_spend_ok
@@ -588,7 +725,7 @@ impl SorobanHostRunner {
                     "SEP41-ALLOWANCE-BOUNDARY-09",
                     "SEP-41#allowance",
                     format!(
-                        "allowance expiry boundary violated: at_boundary_allow={at_boundary_allow}, at_boundary_spend_ok={at_boundary_spend_ok}, expired_allow={expired_allow}, expired_spend_rejected={expired_spend_rejected}"
+                        "allowance expiry boundary violated: at_boundary_allow={at_boundary_allow}, at_boundary_spend_ok={at_boundary_spend_ok}, expired_allow={expired_allow}, expired_spend_rejected={expired_spend_rejected}, expired_spend={expired_spend:?}, balances={before_expired:?}->{after_expired:?}"
                     ),
                 )
             },
@@ -596,14 +733,14 @@ impl SorobanHostRunner {
 
         // 10. SEP41-INSUFFICIENT-ALLOWANCE-10: transfer_from exceeding allowance fails & preserves state
         let fresh_exp = env.ledger().sequence() + 25;
-        let _ = client.try_approve(alice, spender, &30, &fresh_exp);
-        let pre_ia_alice = client.balance(alice);
-        let pre_ia_bob = client.balance(bob);
+        let approval = client.try_approve(alice, spender, &30, &fresh_exp);
+        let prepared = matches!(approval, Ok(Ok(()))) && allowance()? == 30;
+        let pre_ia_alice = balance(alice)?;
+        let pre_ia_bob = balance(bob)?;
         let over_allow_res = client.try_transfer_from(spender, alice, bob, &31);
-        let state_preserved = client.balance(alice) == pre_ia_alice
-            && client.balance(bob) == pre_ia_bob
-            && client.allowance(alice, spender) == 30;
-        checks.push(if over_allow_res.is_err() && state_preserved {
+        let state_preserved =
+            balance(alice)? == pre_ia_alice && balance(bob)? == pre_ia_bob && allowance()? == 30;
+        checks.push(if prepared && contract_rejected(&over_allow_res) && state_preserved {
             HostCheckOutcome::pass(
                 "SEP41-INSUFFICIENT-ALLOWANCE-10",
                 "SEP-41#transfer_from",
@@ -614,32 +751,32 @@ impl SorobanHostRunner {
                 "SEP41-INSUFFICIENT-ALLOWANCE-10",
                 "SEP-41#transfer_from",
                 format!(
-                    "overspending allowance not properly rejected (rejected={}, state_preserved={state_preserved})",
-                    over_allow_res.is_err()
+                    "overspending allowance not properly rejected (approval={approval:?}, spend={over_allow_res:?}, rejected={}, state_preserved={state_preserved})",
+                    contract_rejected(&over_allow_res)
                 ),
             )
         });
 
         // 11. SEP41-BURN-11: burn decrements balance and emits SEP-41 burn event
-        let pre_burn = client.balance(bob);
+        let pre_burn = balance(bob)?;
         let burn_res = client.try_burn(bob, &50);
         let burn_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += burn_events.len();
         let check11 = match burn_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-BURN-11",
                 "SEP-41#burn",
-                format!("burn(50) failed: {e:?}"),
+                format!("burn(50) failed: {other:?}"),
             ),
-            Ok(_) => {
-                if client.balance(bob) != pre_burn - 50 {
+            _ => {
+                if balance(bob)? != pre_burn - 50 {
                     HostCheckOutcome::fail(
                         "SEP41-BURN-11",
                         "SEP-41#burn",
                         format!(
                             "burn balance mismatch: expected {}, got {}",
                             pre_burn - 50,
-                            client.balance(bob)
+                            balance(bob)?
                         ),
                     )
                 } else {
@@ -665,25 +802,26 @@ impl SorobanHostRunner {
 
         // 12. SEP41-BURN-FROM-12: burn_from decrements balance & allowance and emits SEP-41 burn event
         let burn_exp = env.ledger().sequence() + 25;
-        let _ = client.try_approve(alice, spender, &40, &burn_exp);
-        let pre_bf_alice = client.balance(alice);
+        let approval = client.try_approve(alice, spender, &40, &burn_exp);
+        let prepared = matches!(approval, Ok(Ok(()))) && allowance()? == 40;
+        let pre_bf_alice = balance(alice)?;
         let bf_res = client.try_burn_from(spender, alice, &25);
         let bf_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += bf_events.len();
         let check12 = match bf_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-BURN-FROM-12",
                 "SEP-41#burn_from",
-                format!("burn_from(25) failed: {e:?}"),
+                format!("burn_from(25) failed: {other:?}"),
             ),
-            Ok(_) => {
-                let bal_ok = client.balance(alice) == pre_bf_alice - 25;
-                let allow_ok = client.allowance(alice, spender) == 15;
-                if !bal_ok || !allow_ok {
+            _ => {
+                let bal_ok = pre_bf_alice.checked_sub(25) == Some(balance(alice)?);
+                let allow_ok = allowance()? == 15;
+                if !prepared || !bal_ok || !allow_ok {
                     HostCheckOutcome::fail(
                         "SEP41-BURN-FROM-12",
                         "SEP-41#burn_from",
-                        format!("burn_from state mismatch: bal_ok={bal_ok}, allow_ok={allow_ok}"),
+                        format!("burn_from state mismatch: approval={approval:?}, bal_ok={bal_ok}, allow_ok={allow_ok}"),
                     )
                 } else {
                     match validate_burn_event(env, &bf_events, alice, 25) {
@@ -704,13 +842,16 @@ impl SorobanHostRunner {
         checks.push(check12);
 
         // 13. SEP41-NEGATIVE-AMOUNT-13: Negative amounts rejected across transfer, transfer_from, burn, burn_from
-        let pre_neg_a = client.balance(alice);
-        let pre_neg_b = client.balance(bob);
-        let neg_tx = client.try_transfer(alice, bob, &-1).is_err();
-        let neg_tf = client.try_transfer_from(spender, alice, bob, &-1).is_err();
-        let neg_burn = client.try_burn(alice, &-1).is_err();
-        let neg_bf = client.try_burn_from(spender, alice, &-1).is_err();
-        let neg_state_ok = client.balance(alice) == pre_neg_a && client.balance(bob) == pre_neg_b;
+        let pre_neg_a = balance(alice)?;
+        let pre_neg_b = balance(bob)?;
+        let pre_neg_allowance = allowance()?;
+        let neg_tx = contract_rejected(&client.try_transfer(alice, bob, &-1));
+        let neg_tf = contract_rejected(&client.try_transfer_from(spender, alice, bob, &-1));
+        let neg_burn = contract_rejected(&client.try_burn(alice, &-1));
+        let neg_bf = contract_rejected(&client.try_burn_from(spender, alice, &-1));
+        let neg_state_ok = balance(alice)? == pre_neg_a
+            && balance(bob)? == pre_neg_b
+            && allowance()? == pre_neg_allowance;
         checks.push(if neg_tx && neg_tf && neg_burn && neg_bf && neg_state_ok {
             HostCheckOutcome::pass(
                 "SEP41-NEGATIVE-AMOUNT-13",
@@ -728,22 +869,23 @@ impl SorobanHostRunner {
         });
 
         // 14. SEP41-INSUFFICIENT-BALANCE-14: Over-balance transfer and burn rejected without mutating state
-        let pre_ov_a = client.balance(alice);
-        let pre_ov_b = client.balance(bob);
-        let over_amount = pre_ov_a + 1;
-        let over_tx = client.try_transfer(alice, bob, &over_amount).is_err();
-        let over_burn = client.try_burn(alice, &over_amount).is_err();
+        let pre_ov_a = balance(alice)?;
+        let pre_ov_b = balance(bob)?;
+        let over_amount = pre_ov_a
+            .checked_add(1)
+            .ok_or("cannot construct an over-balance amount")?;
+        let over_tx = contract_rejected(&client.try_transfer(alice, bob, &over_amount));
+        let over_burn = contract_rejected(&client.try_burn(alice, &over_amount));
         // Approve more than alice's balance, then verify transfer_from and burn_from still fail on insufficient balance
         let big_exp = env.ledger().sequence() + 25;
-        let _ = client.try_approve(alice, spender, &over_amount, &big_exp);
-        let over_tf = client
-            .try_transfer_from(spender, alice, bob, &over_amount)
-            .is_err();
-        let over_bf = client.try_burn_from(spender, alice, &over_amount).is_err();
-        let over_state_ok = client.balance(alice) == pre_ov_a
-            && client.balance(bob) == pre_ov_b
-            && client.allowance(alice, spender) == over_amount;
-        checks.push(if over_tx && over_burn && over_tf && over_bf && over_state_ok {
+        let approval = client.try_approve(alice, spender, &over_amount, &big_exp);
+        let prepared = matches!(approval, Ok(Ok(()))) && allowance()? == over_amount;
+        let over_tf =
+            contract_rejected(&client.try_transfer_from(spender, alice, bob, &over_amount));
+        let over_bf = contract_rejected(&client.try_burn_from(spender, alice, &over_amount));
+        let over_state_ok =
+            balance(alice)? == pre_ov_a && balance(bob)? == pre_ov_b && allowance()? == over_amount;
+        checks.push(if prepared && over_tx && over_burn && over_tf && over_bf && over_state_ok {
             HostCheckOutcome::pass(
                 "SEP41-INSUFFICIENT-BALANCE-14",
                 "SEP-41#balances",
@@ -754,55 +896,50 @@ impl SorobanHostRunner {
                 "SEP41-INSUFFICIENT-BALANCE-14",
                 "SEP-41#balances",
                 format!(
-                    "insufficient-balance rejection failed (tx={over_tx}, burn={over_burn}, tf={over_tf}, bf={over_bf}, state_ok={over_state_ok})"
+                    "insufficient-balance rejection failed (approval={approval:?}, tx={over_tx}, burn={over_burn}, tf={over_tf}, bf={over_bf}, state_ok={over_state_ok})"
                 ),
             )
         });
 
-        // 15. SEP41-METADATA-15: Token metadata queries succeed with non-empty name & symbol
+        // 15. SEP41-METADATA-15: Token metadata queries return declared types (u32, String, String)
         let dec = client.try_decimals().ok().and_then(|r| r.ok());
         let name = client.try_name().ok().and_then(|r| r.ok());
         let sym = client.try_symbol().ok().and_then(|r| r.ok());
-        let meta_ok = dec.is_some()
-            && name.as_ref().map(|s| !s.is_empty()).unwrap_or(false)
-            && sym.as_ref().map(|s| !s.is_empty()).unwrap_or(false);
-        checks.push(if meta_ok {
-            HostCheckOutcome::pass(
-                "SEP41-METADATA-15",
-                "SEP-41#metadata",
-                format!("decimals={}, name and symbol non-empty", dec.unwrap()),
-            )
-        } else {
-            HostCheckOutcome::fail(
-                "SEP41-METADATA-15",
-                "SEP-41#metadata",
-                "decimals, name, or symbol failed or returned empty string",
-            )
-        });
+        checks.push(
+            if let (Some(decimals), Some(_), Some(_)) = (dec, name, sym) {
+                HostCheckOutcome::pass(
+                    "SEP41-METADATA-15",
+                    "SEP-41#metadata",
+                    format!("decimals={decimals}, name and symbol returned String"),
+                )
+            } else {
+                HostCheckOutcome::fail(
+                    "SEP41-METADATA-15",
+                    "SEP-41#metadata",
+                    "decimals, name, or symbol did not return the declared type",
+                )
+            },
+        );
 
         // 16. SEP41-MUXED-TRANSFER-16: MuxedAddress transfer debits sender, credits non-issuer recipient, and emits to_muxed_id
-        let muxed_base = muxed_recipient.address();
-        let muxed_id = muxed_recipient
-            .id()
-            .expect("muxed_recipient must carry a u64 muxed id");
-        let pre_mux_a = client.balance(alice);
+        let pre_mux_a = balance(alice)?;
         let pre_mux_b = client.try_balance(&muxed_base).ok().and_then(|r| r.ok());
         let mux_res = client.try_transfer(alice, muxed_recipient, &15);
         let mux_events = contract_events_for(env, env.events().all().events(), token_id);
         total_events += mux_events.len();
         let check16 = match mux_res {
-            Err(e) => HostCheckOutcome::fail(
+            other if !matches!(other, Ok(Ok(()))) => HostCheckOutcome::fail(
                 "SEP41-MUXED-TRANSFER-16",
                 "SEP-41#transfer-muxed",
-                format!("transfer to MuxedAddress failed: {e:?}"),
+                format!("transfer to MuxedAddress failed: {other:?}"),
             ),
-            Ok(_) => {
-                let alice_debited = client.balance(alice) == pre_mux_a - 15;
+            _ => {
+                let alice_debited = pre_mux_a.checked_sub(15) == Some(balance(alice)?);
                 let recipient_ok = if !expect_muxed_recipient_credit {
                     true
                 } else {
                     match pre_mux_b {
-                        Some(pre_b) => client.balance(&muxed_base) == pre_b + 15,
+                        Some(pre_b) => pre_b.checked_add(15) == Some(balance(&muxed_base)?),
                         None => false,
                     }
                 };
@@ -855,7 +992,12 @@ impl SorobanHostRunner {
         };
         checks.push(check16);
 
-        HostConformanceReport::from_checks(target_name, "behavioral", checks, total_events)
+        Ok(HostConformanceReport::from_checks(
+            target_name,
+            "behavioral",
+            checks,
+            total_events,
+        ))
     }
 
     /// Genuine authorization-enforcement suite that NEVER uses `env.mock_all_auths()`.
@@ -873,24 +1015,36 @@ impl SorobanHostRunner {
         bob: &Address,
         spender: &Address,
     ) -> HostConformanceReport {
+        checked_host_report(target_name, "auth-enforcement", || {
+            Self::execute_auth(env, target_name, token_id, alice, bob, spender)
+        })
+    }
+
+    fn execute_auth(
+        env: &Env,
+        target_name: &str,
+        token_id: &Address,
+        alice: &Address,
+        bob: &Address,
+        spender: &Address,
+    ) -> Result<HostConformanceReport, String> {
         let client = TokenClient::new(env, token_id);
-        let state = || {
-            (
-                client.balance(alice),
-                client.balance(bob),
-                client.allowance(alice, spender),
-            )
-        };
+        let balance = |address| read_amount("balance", client.try_balance(address));
+        let allowance = || read_amount("allowance", client.try_allowance(alice, spender));
+        env.set_auths(&[]);
+        validate_setup(env, &client, alice, bob, spender)?;
+        let state = || -> Result<_, String> { Ok((balance(alice)?, balance(bob)?, allowance()?)) };
         let mut checks = Vec::new();
-        let initial_events = env.events().all().events().len();
+        let mut total_events = 0;
 
         // 1. transfer auth: requires `from` (alice), rejects no-auth and wrong signer (bob)
-        let pre_a = client.balance(alice);
-        let before_rejections = state();
+        let pre_a = balance(alice)?;
+        let pre_b = balance(bob)?;
+        let before_rejections = state()?;
         env.set_auths(&[]);
         let no_auth_err = is_auth_rejection(client.try_transfer(alice, bob, &10));
 
-        let no_auth_preserved = state() == before_rejections;
+        let no_auth_preserved = state()? == before_rejections;
         let wrong_signer_err = is_auth_rejection(
             client
                 .mock_auths(&[MockAuth {
@@ -905,8 +1059,9 @@ impl SorobanHostRunner {
                 .try_transfer(alice, bob, &10),
         );
 
-        let wrong_signer_preserved = state() == before_rejections;
-        let valid_auth_ok = matches!(
+        let wrong_signer_preserved = state()? == before_rejections;
+        let valid_auth_ok = exact_root_auth(
+            env,
             client
                 .mock_auths(&[MockAuth {
                     address: alice,
@@ -918,8 +1073,14 @@ impl SorobanHostRunner {
                     },
                 }])
                 .try_transfer(alice, bob, &10),
-            Ok(Ok(()))
-        ) && client.balance(alice) == pre_a - 10;
+            alice,
+            token_id,
+            "transfer",
+            (alice, MuxedAddress::from(bob), 10i128).into_val(env),
+        );
+        total_events += contract_events_for(env, env.events().all().events(), token_id).len();
+        let valid_auth_ok =
+            valid_auth_ok && balance(alice)? == pre_a - 10 && balance(bob)? == pre_b + 10;
 
         checks.push(
             if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
@@ -941,10 +1102,10 @@ impl SorobanHostRunner {
 
         // 2. approve auth: requires `from` (alice), rejects no-auth and wrong signer (spender)
         let exp = env.ledger().sequence() + 50;
-        let before_rejections = state();
+        let before_rejections = state()?;
         env.set_auths(&[]);
         let no_auth_err = is_auth_rejection(client.try_approve(alice, spender, &100, &exp));
-        let no_auth_preserved = state() == before_rejections;
+        let no_auth_preserved = state()? == before_rejections;
         let wrong_signer_err = is_auth_rejection(
             client
                 .mock_auths(&[MockAuth {
@@ -958,8 +1119,9 @@ impl SorobanHostRunner {
                 }])
                 .try_approve(alice, spender, &100, &exp),
         );
-        let wrong_signer_preserved = state() == before_rejections;
-        let valid_auth_ok = matches!(
+        let wrong_signer_preserved = state()? == before_rejections;
+        let valid_auth_ok = exact_root_auth(
+            env,
             client
                 .mock_auths(&[MockAuth {
                     address: alice,
@@ -971,8 +1133,13 @@ impl SorobanHostRunner {
                     },
                 }])
                 .try_approve(alice, spender, &100, &exp),
-            Ok(Ok(()))
-        ) && client.allowance(alice, spender) == 100;
+            alice,
+            token_id,
+            "approve",
+            (alice, spender, 100i128, exp).into_val(env),
+        );
+        total_events += contract_events_for(env, env.events().all().events(), token_id).len();
+        let valid_auth_ok = valid_auth_ok && allowance()? == 100;
 
         checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
@@ -985,17 +1152,19 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-APPROVE-02",
                 "SEP-41#approve-auth",
                 format!(
-                    "approve auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
+                    "approve auth enforcement failed (no_auth_err={no_auth_err}, no_auth_preserved={no_auth_preserved}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
 
         // 3. transfer_from auth: requires `spender`, rejects no-auth and token owner (alice)
-        let pre_tf_a = client.balance(alice);
-        let before_rejections = state();
+        let pre_tf_a = balance(alice)?;
+        let pre_tf_b = balance(bob)?;
+        let pre_tf_allow = allowance()?;
+        let before_rejections = state()?;
         env.set_auths(&[]);
         let no_auth_err = is_auth_rejection(client.try_transfer_from(spender, alice, bob, &30));
-        let no_auth_preserved = state() == before_rejections;
+        let no_auth_preserved = state()? == before_rejections;
         let wrong_signer_err = is_auth_rejection(
             client
                 .mock_auths(&[MockAuth {
@@ -1009,8 +1178,9 @@ impl SorobanHostRunner {
                 }])
                 .try_transfer_from(spender, alice, bob, &30),
         );
-        let wrong_signer_preserved = state() == before_rejections;
-        let valid_auth_ok = matches!(
+        let wrong_signer_preserved = state()? == before_rejections;
+        let valid_auth_ok = exact_root_auth(
+            env,
             client
                 .mock_auths(&[MockAuth {
                     address: spender,
@@ -1022,8 +1192,16 @@ impl SorobanHostRunner {
                     },
                 }])
                 .try_transfer_from(spender, alice, bob, &30),
-            Ok(Ok(()))
-        ) && client.balance(alice) == pre_tf_a - 30;
+            spender,
+            token_id,
+            "transfer_from",
+            (spender, alice, bob, 30i128).into_val(env),
+        );
+        total_events += contract_events_for(env, env.events().all().events(), token_id).len();
+        let valid_auth_ok = valid_auth_ok
+            && balance(alice)? == pre_tf_a - 30
+            && balance(bob)? == pre_tf_b + 30
+            && allowance()? == pre_tf_allow - 30;
 
         checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
@@ -1036,17 +1214,17 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-TRANSFER-FROM-03",
                 "SEP-41#transfer_from-auth",
                 format!(
-                    "transfer_from auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
+                    "transfer_from auth enforcement failed (no_auth_err={no_auth_err}, no_auth_preserved={no_auth_preserved}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
 
         // 4. burn auth: requires `from` (alice), rejects no-auth and wrong signer (bob)
-        let pre_burn_a = client.balance(alice);
-        let before_rejections = state();
+        let pre_burn_a = balance(alice)?;
+        let before_rejections = state()?;
         env.set_auths(&[]);
         let no_auth_err = is_auth_rejection(client.try_burn(alice, &10));
-        let no_auth_preserved = state() == before_rejections;
+        let no_auth_preserved = state()? == before_rejections;
         let wrong_signer_err = is_auth_rejection(
             client
                 .mock_auths(&[MockAuth {
@@ -1060,8 +1238,9 @@ impl SorobanHostRunner {
                 }])
                 .try_burn(alice, &10),
         );
-        let wrong_signer_preserved = state() == before_rejections;
-        let valid_auth_ok = matches!(
+        let wrong_signer_preserved = state()? == before_rejections;
+        let valid_auth_ok = exact_root_auth(
+            env,
             client
                 .mock_auths(&[MockAuth {
                     address: alice,
@@ -1073,8 +1252,13 @@ impl SorobanHostRunner {
                     },
                 }])
                 .try_burn(alice, &10),
-            Ok(Ok(()))
-        ) && client.balance(alice) == pre_burn_a - 10;
+            alice,
+            token_id,
+            "burn",
+            (alice, 10i128).into_val(env),
+        );
+        total_events += contract_events_for(env, env.events().all().events(), token_id).len();
+        let valid_auth_ok = valid_auth_ok && balance(alice)? == pre_burn_a - 10;
 
         checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
@@ -1087,17 +1271,18 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-BURN-04",
                 "SEP-41#burn-auth",
                 format!(
-                    "burn auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
+                    "burn auth enforcement failed (no_auth_err={no_auth_err}, no_auth_preserved={no_auth_preserved}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
 
         // 5. burn_from auth: requires `spender`, rejects no-auth and owner (alice)
-        let pre_bf_a = client.balance(alice);
-        let before_rejections = state();
+        let pre_bf_a = balance(alice)?;
+        let pre_bf_allow = allowance()?;
+        let before_rejections = state()?;
         env.set_auths(&[]);
         let no_auth_err = is_auth_rejection(client.try_burn_from(spender, alice, &20));
-        let no_auth_preserved = state() == before_rejections;
+        let no_auth_preserved = state()? == before_rejections;
         let wrong_signer_err = is_auth_rejection(
             client
                 .mock_auths(&[MockAuth {
@@ -1111,8 +1296,9 @@ impl SorobanHostRunner {
                 }])
                 .try_burn_from(spender, alice, &20),
         );
-        let wrong_signer_preserved = state() == before_rejections;
-        let valid_auth_ok = matches!(
+        let wrong_signer_preserved = state()? == before_rejections;
+        let valid_auth_ok = exact_root_auth(
+            env,
             client
                 .mock_auths(&[MockAuth {
                     address: spender,
@@ -1124,8 +1310,14 @@ impl SorobanHostRunner {
                     },
                 }])
                 .try_burn_from(spender, alice, &20),
-            Ok(Ok(()))
-        ) && client.balance(alice) == pre_bf_a - 20;
+            spender,
+            token_id,
+            "burn_from",
+            (spender, alice, 20i128).into_val(env),
+        );
+        total_events += contract_events_for(env, env.events().all().events(), token_id).len();
+        let valid_auth_ok =
+            valid_auth_ok && balance(alice)? == pre_bf_a - 20 && allowance()? == pre_bf_allow - 20;
 
         checks.push(if no_auth_err && no_auth_preserved && wrong_signer_err && wrong_signer_preserved && valid_auth_ok {
             HostCheckOutcome::pass(
@@ -1138,18 +1330,17 @@ impl SorobanHostRunner {
                 "SEP41-AUTH-BURN-FROM-05",
                 "SEP-41#burn_from-auth",
                 format!(
-                    "burn_from auth enforcement failed (no_auth_err={no_auth_err}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
+                    "burn_from auth enforcement failed (no_auth_err={no_auth_err}, no_auth_preserved={no_auth_preserved}, wrong_signer_err={wrong_signer_err}, wrong_signer_preserved={wrong_signer_preserved}, valid_auth_ok={valid_auth_ok})"
                 ),
             )
         });
 
-        let total_events = env
-            .events()
-            .all()
-            .events()
-            .len()
-            .saturating_sub(initial_events);
-        HostConformanceReport::from_checks(target_name, "auth-enforcement", checks, total_events)
+        Ok(HostConformanceReport::from_checks(
+            target_name,
+            "auth-enforcement",
+            checks,
+            total_events,
+        ))
     }
 
     /// Instantiate a real Stellar Asset Contract v2 and run the 16-check behavioral suite.
@@ -1317,5 +1508,42 @@ mod tests {
         )))));
         assert!(!is_auth_rejection(Err(Ok(Error::from_contract_error(9)))));
         assert!(!is_auth_rejection(Ok(Ok(()))));
+    }
+
+    #[test]
+    fn contract_rejected_accepts_contract_errors_and_traps_but_rejects_unrelated_host_errors() {
+        use soroban_sdk::{
+            xdr::{ScErrorCode, ScErrorType},
+            ConversionError, Error, InvokeError,
+        };
+        assert!(contract_rejected(&Err(Ok(Error::from_contract_error(1)))));
+        assert!(contract_rejected(&Err(Ok(Error::from_type_and_code(
+            ScErrorType::WasmVm,
+            ScErrorCode::InvalidAction
+        )))));
+        assert!(contract_rejected(&Err(Ok(Error::from_type_and_code(
+            ScErrorType::Context,
+            ScErrorCode::InvalidAction
+        )))));
+        assert!(contract_rejected(&Err(Err(InvokeError::Abort))));
+
+        assert!(!contract_rejected(&Ok(Ok(()))));
+        assert!(!contract_rejected(&Ok(Err(ConversionError))));
+        assert!(!contract_rejected(&Err(Ok(Error::from_type_and_code(
+            ScErrorType::Auth,
+            ScErrorCode::InvalidAction
+        )))));
+        assert!(!contract_rejected(&Err(Ok(Error::from_type_and_code(
+            ScErrorType::Context,
+            ScErrorCode::InternalError
+        )))));
+        assert!(!contract_rejected(&Err(Ok(Error::from_type_and_code(
+            ScErrorType::Budget,
+            ScErrorCode::ExceededLimit
+        )))));
+        assert!(!contract_rejected(&Err(Ok(Error::from_type_and_code(
+            ScErrorType::Storage,
+            ScErrorCode::MissingValue
+        )))));
     }
 }

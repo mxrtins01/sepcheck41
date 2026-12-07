@@ -63,6 +63,33 @@ fn cli_parity_reports_sac_divergences() {
     assert_eq!(def_out.status.code(), Some(1));
     let def_json: serde_json::Value = serde_json::from_slice(&def_out.stdout).unwrap();
     assert_eq!(def_json["custom_target"], "DefectiveSep41Token");
+    let entries = def_json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4);
+    let failure: Vec<_> = entries
+        .iter()
+        .filter(|e| e["status"] == "UNEXPECTED_DIVERGENCE")
+        .collect();
+    let [entry] = failure.as_slice() else {
+        panic!("{failure:?}")
+    };
+    assert_eq!(entry["scenario"], "allowance_expiry_enforcement");
+    assert_eq!(entry["sac_outcome"], "SUCCEEDED");
+    let observed = &entry["custom_outcome"]["EXPIRED_ALLOWANCE_SPENT"];
+    assert_eq!(
+        observed["spend_ledger"].as_u64().unwrap(),
+        observed["expiration_ledger"].as_u64().unwrap() + 1
+    );
+    assert_eq!(observed["reported_allowance"], 90);
+    assert_eq!(observed["amount"], 10);
+    assert_eq!(
+        observed["sender_before"].as_i64().unwrap() - observed["sender_after"].as_i64().unwrap(),
+        10
+    );
+    assert_eq!(
+        observed["recipient_after"].as_i64().unwrap()
+            - observed["recipient_before"].as_i64().unwrap(),
+        10
+    );
 }
 
 #[test]
@@ -238,4 +265,24 @@ fn cli_wasm_parses_all_ten_sep41_exports_and_handles_cli_errors() {
         .output()
         .unwrap();
     assert_eq!(bad_fmt.status.code(), Some(2));
+}
+
+#[test]
+fn cli_reports_io_errors_with_exit_two() {
+    let bin = env!("CARGO_BIN_EXE_sepcheck41");
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("absent.wasm");
+    let output = Command::new(bin).arg("wasm").arg(missing).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to read wasm"));
+
+    let output = Command::new(bin)
+        .args(["parity", "--defective", "--out"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to write report"));
 }

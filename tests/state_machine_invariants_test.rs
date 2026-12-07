@@ -1,8 +1,8 @@
-use sepcheck41::{ReferenceSep41Token, ReferenceSep41TokenClient};
+use sepcheck41::{fixture_tokens::FixtureError, ReferenceSep41Token, ReferenceSep41TokenClient};
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
     token::{Client as TokenClient, StellarAssetClient},
-    Address, Env,
+    Address, Env, Error,
 };
 
 fn run_state_machine_invariants(
@@ -10,9 +10,12 @@ fn run_state_machine_invariants(
     token_id: &Address,
     accounts: &[Address; 3],
     initial_supply: i128,
+    rejection_codes: [u32; 3],
 ) {
     let client = TokenClient::new(env, token_id);
     let mut expected_supply = initial_supply;
+    let [negative, balance, allowance] =
+        rejection_codes.map(|code| Err(Ok(Error::from_contract_error(code))));
 
     let assert_invariants = |expected_sup: i128| {
         let mut sum = 0i128;
@@ -42,12 +45,14 @@ fn run_state_machine_invariants(
         client.balance(&accounts[1]),
         client.balance(&accounts[2]),
     ];
-    assert!(client
-        .try_transfer(&accounts[0], &accounts[1], &-5)
-        .is_err());
-    assert!(client
-        .try_transfer(&accounts[2], &accounts[0], &(snap[2] + 1))
-        .is_err());
+    assert_eq!(
+        client.try_transfer(&accounts[0], &accounts[1], &-5),
+        negative
+    );
+    assert_eq!(
+        client.try_transfer(&accounts[2], &accounts[0], &(snap[2] + 1)),
+        balance
+    );
     for i in 0..3 {
         assert_eq!(
             client.balance(&accounts[i]),
@@ -69,9 +74,10 @@ fn run_state_machine_invariants(
 
     // Failed over-allowance transfer_from must preserve both balances and allowance
     let pre_a0 = client.balance(&accounts[0]);
-    assert!(client
-        .try_transfer_from(&accounts[2], &accounts[0], &accounts[1], &181)
-        .is_err());
+    assert_eq!(
+        client.try_transfer_from(&accounts[2], &accounts[0], &accounts[1], &181),
+        allowance
+    );
     assert_eq!(client.balance(&accounts[0]), pre_a0);
     assert_eq!(client.allowance(&accounts[0], &accounts[2]), 180);
 
@@ -86,12 +92,14 @@ fn run_state_machine_invariants(
     // Advance 1 ledger past expiration: allowance must be 0 and spend rejected
     env.ledger().with_mut(|l| l.sequence_number = exp + 1);
     assert_eq!(client.allowance(&accounts[0], &accounts[2]), 0);
-    assert!(client
-        .try_transfer_from(&accounts[2], &accounts[0], &accounts[1], &1)
-        .is_err());
-    assert!(client
-        .try_burn_from(&accounts[2], &accounts[0], &1)
-        .is_err());
+    assert_eq!(
+        client.try_transfer_from(&accounts[2], &accounts[0], &accounts[1], &1),
+        allowance
+    );
+    assert_eq!(
+        client.try_burn_from(&accounts[2], &accounts[0], &1),
+        allowance
+    );
     assert_invariants(expected_supply);
 
     // Step 4: Direct burn decreases supply consistently
@@ -116,7 +124,8 @@ fn state_machine_invariants_hold_on_real_sac_v2() {
         Address::generate(&env),
     ];
     admin.mint(&accounts[0], &1_000);
-    run_state_machine_invariants(&env, &token_id, &accounts, 1_000);
+    // Pinned SAC host error codes for negative amount, balance and allowance.
+    run_state_machine_invariants(&env, &token_id, &accounts, 1_000, [8, 10, 9]);
 }
 
 #[test]
@@ -131,5 +140,15 @@ fn state_machine_invariants_hold_on_reference_sep41_token() {
         Address::generate(&env),
     ];
     ReferenceSep41TokenClient::new(&env, &token_id).mint(&accounts[0], &1_000);
-    run_state_machine_invariants(&env, &token_id, &accounts, 1_000);
+    run_state_machine_invariants(
+        &env,
+        &token_id,
+        &accounts,
+        1_000,
+        [
+            FixtureError::NegativeAmount as u32,
+            FixtureError::InsufficientBalance as u32,
+            FixtureError::InsufficientAllowance as u32,
+        ],
+    );
 }

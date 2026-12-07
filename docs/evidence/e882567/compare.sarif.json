@@ -1,0 +1,121 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+  "runs": [
+    {
+      "results": [
+        {
+          "level": "error",
+          "message": {
+            "text": "[SEP-41#allowance] allowance expiry boundary violated: at_boundary_allow=100, at_boundary_spend_ok=true, expired_allow=80, expired_spend_rejected=false"
+          },
+          "ruleId": "SEP41-ALLOWANCE-BOUNDARY-09"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "sepcheck41",
+          "rules": [
+            {
+              "id": "SEP41-TRANSFER-01",
+              "shortDescription": {
+                "text": "direct transfer updated balances accurately and emitted valid SingleValueOrVec transfer event (SEP-41#transfer)"
+              }
+            },
+            {
+              "id": "SEP41-TRANSFER-ZERO-02",
+              "shortDescription": {
+                "text": "zero-amount transfer preserved balances and emitted valid transfer(0) event (SEP-41#transfer)"
+              }
+            },
+            {
+              "id": "SEP41-TRANSFER-SELF-03",
+              "shortDescription": {
+                "text": "self-transfer preserved sender balance and emitted valid transfer event (SEP-41#transfer)"
+              }
+            },
+            {
+              "id": "SEP41-APPROVE-04",
+              "shortDescription": {
+                "text": "approve recorded allowance=250 until ledger 1050 and emitted valid SingleValueOrVec approve event (SEP-41#approve)"
+              }
+            },
+            {
+              "id": "SEP41-APPROVE-OVERWRITE-05",
+              "shortDescription": {
+                "text": "approve overwrites prior allowance and allows amount=0 revocation with past live_until_ledger (SEP-41#approve)"
+              }
+            },
+            {
+              "id": "SEP41-APPROVE-PAST-LEDGER-06",
+              "shortDescription": {
+                "text": "approve with amount > 0 and live_until_ledger < current_ledger rejected without mutating allowance (SEP-41#approve)"
+              }
+            },
+            {
+              "id": "SEP41-APPROVE-NEGATIVE-07",
+              "shortDescription": {
+                "text": "negative approve amount rejected without mutating allowance (SEP-41#approve)"
+              }
+            },
+            {
+              "id": "SEP41-TRANSFER-FROM-08",
+              "shortDescription": {
+                "text": "transfer_from updated balances, decremented allowance to 100, and emitted valid transfer event (SEP-41#transfer_from)"
+              }
+            },
+            {
+              "id": "SEP41-ALLOWANCE-BOUNDARY-09",
+              "shortDescription": {
+                "text": "allowance expiry boundary violated: at_boundary_allow=100, at_boundary_spend_ok=true, expired_allow=80, expired_spend_rejected=false (SEP-41#allowance)"
+              }
+            },
+            {
+              "id": "SEP41-INSUFFICIENT-ALLOWANCE-10",
+              "shortDescription": {
+                "text": "transfer_from exceeding allowance rejected without mutating balances or allowance (SEP-41#transfer_from)"
+              }
+            },
+            {
+              "id": "SEP41-BURN-11",
+              "shortDescription": {
+                "text": "burn decremented holder balance and emitted valid SingleValueOrVec burn event (SEP-41#burn)"
+              }
+            },
+            {
+              "id": "SEP41-BURN-FROM-12",
+              "shortDescription": {
+                "text": "burn_from decremented balance & allowance and emitted valid burn event (SEP-41#burn_from)"
+              }
+            },
+            {
+              "id": "SEP41-NEGATIVE-AMOUNT-13",
+              "shortDescription": {
+                "text": "negative amounts rejected on transfer, transfer_from, burn, and burn_from without mutating balances (SEP-41#amounts)"
+              }
+            },
+            {
+              "id": "SEP41-INSUFFICIENT-BALANCE-14",
+              "shortDescription": {
+                "text": "over-balance transfer, transfer_from, burn, and burn_from rejected without mutating balances or allowance (SEP-41#balances)"
+              }
+            },
+            {
+              "id": "SEP41-METADATA-15",
+              "shortDescription": {
+                "text": "decimals=7, name and symbol non-empty (SEP-41#metadata)"
+              }
+            },
+            {
+              "id": "SEP41-MUXED-TRANSFER-16",
+              "shortDescription": {
+                "text": "muxed transfer credited underlying address and emitted map event with to_muxed_id=1 (SEP-41#transfer-muxed)"
+              }
+            }
+          ],
+          "version": "0.1.0"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

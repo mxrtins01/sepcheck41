@@ -1,7 +1,17 @@
 use soroban_sdk::{
-    contract, contractimpl, contracttype, Address, Env, IntoVal, Map, MuxedAddress, String, Symbol,
-    Val,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env, IntoVal,
+    Map, MuxedAddress, String, Symbol, Val,
 };
+
+#[contracterror]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum FixtureError {
+    NegativeAmount = 1,
+    PastExpiration = 2,
+    InsufficientBalance = 3,
+    InsufficientAllowance = 4,
+}
 
 #[contracttype]
 #[derive(Clone)]
@@ -135,7 +145,9 @@ fn core_balance(env: &Env, id: &Address) -> i128 {
 }
 
 fn core_mint(env: &Env, mode: TokenBehavior, to: Address, amount: i128) {
-    assert!(amount >= 0, "negative amount");
+    if amount < 0 {
+        panic_with_error!(env, FixtureError::NegativeAmount);
+    }
     let cur = core_balance(env, &to);
     env.storage()
         .persistent()
@@ -166,12 +178,14 @@ fn core_approve(
     if mode != TokenBehavior::MissingAuth {
         from.require_auth();
     }
-    assert!(amount >= 0, "negative amount");
-    if mode != TokenBehavior::AcceptPastApproveExpiry {
-        assert!(
-            amount == 0 || live_until_ledger >= env.ledger().sequence(),
-            "live_until_ledger less than current ledger"
-        );
+    if amount < 0 {
+        panic_with_error!(env, FixtureError::NegativeAmount);
+    }
+    if mode != TokenBehavior::AcceptPastApproveExpiry
+        && amount > 0
+        && live_until_ledger < env.ledger().sequence()
+    {
+        panic_with_error!(env, FixtureError::PastExpiration);
     }
     env.storage().persistent().set(
         &RefKey::Allow(from.clone(), spender.clone()),
@@ -187,11 +201,13 @@ fn core_transfer(env: &Env, mode: TokenBehavior, from: Address, to: MuxedAddress
     if mode != TokenBehavior::MissingAuth {
         from.require_auth();
     }
-    if mode != TokenBehavior::AcceptNegativeTransferAmount {
-        assert!(amount >= 0, "negative amount");
+    if mode != TokenBehavior::AcceptNegativeTransferAmount && amount < 0 {
+        panic_with_error!(env, FixtureError::NegativeAmount);
     }
     let fb = core_balance(env, &from);
-    assert!(fb >= amount, "insufficient balance");
+    if fb < amount {
+        panic_with_error!(env, FixtureError::InsufficientBalance);
+    }
     let to_addr = to.address();
     let to_muxed_id = to.id();
 
@@ -221,9 +237,13 @@ fn core_transfer_from(
     if mode != TokenBehavior::MissingAuth {
         spender.require_auth();
     }
-    assert!(amount >= 0, "negative amount");
+    if amount < 0 {
+        panic_with_error!(env, FixtureError::NegativeAmount);
+    }
     let allowed = core_allowance(env, mode, from.clone(), spender.clone());
-    assert!(allowed >= amount, "insufficient allowance");
+    if allowed < amount {
+        panic_with_error!(env, FixtureError::InsufficientAllowance);
+    }
 
     if amount > 0 && mode != TokenBehavior::WrongAllowanceMutation {
         let entry: RefAllowance = env
@@ -241,7 +261,9 @@ fn core_transfer_from(
     }
 
     let fb = core_balance(env, &from);
-    assert!(fb >= amount, "insufficient balance");
+    if fb < amount {
+        panic_with_error!(env, FixtureError::InsufficientBalance);
+    }
     env.storage()
         .persistent()
         .set(&RefKey::Bal(from.clone()), &(fb - amount));
@@ -256,9 +278,13 @@ fn core_burn(env: &Env, mode: TokenBehavior, from: Address, amount: i128) {
     if mode != TokenBehavior::MissingAuth {
         from.require_auth();
     }
-    assert!(amount >= 0, "negative amount");
+    if amount < 0 {
+        panic_with_error!(env, FixtureError::NegativeAmount);
+    }
     let fb = core_balance(env, &from);
-    assert!(fb >= amount, "insufficient balance");
+    if fb < amount {
+        panic_with_error!(env, FixtureError::InsufficientBalance);
+    }
     env.storage()
         .persistent()
         .set(&RefKey::Bal(from.clone()), &(fb - amount));
@@ -269,9 +295,13 @@ fn core_burn_from(env: &Env, mode: TokenBehavior, spender: Address, from: Addres
     if mode != TokenBehavior::MissingAuth {
         spender.require_auth();
     }
-    assert!(amount >= 0, "negative amount");
+    if amount < 0 {
+        panic_with_error!(env, FixtureError::NegativeAmount);
+    }
     let allowed = core_allowance(env, mode, from.clone(), spender.clone());
-    assert!(allowed >= amount, "insufficient allowance");
+    if allowed < amount {
+        panic_with_error!(env, FixtureError::InsufficientAllowance);
+    }
 
     if amount > 0 {
         let entry: RefAllowance = env
@@ -289,7 +319,9 @@ fn core_burn_from(env: &Env, mode: TokenBehavior, spender: Address, from: Addres
     }
 
     let fb = core_balance(env, &from);
-    assert!(fb >= amount, "insufficient balance");
+    if fb < amount {
+        panic_with_error!(env, FixtureError::InsufficientBalance);
+    }
     env.storage()
         .persistent()
         .set(&RefKey::Bal(from.clone()), &(fb - amount));

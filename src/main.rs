@@ -101,13 +101,18 @@ fn parse_opts(
     })
 }
 
-fn emit_output(content: &str, out_path: Option<&str>) -> Result<(), String> {
+fn emit_output(
+    rendered: Result<String, serde_json::Error>,
+    out_path: Option<&str>,
+) -> Result<(), String> {
+    let content = rendered.map_err(|e| format!("failed to serialize report: {e}"))?;
     if let Some(p) = out_path {
         fs::write(p, format!("{content}\n"))
             .map_err(|e| format!("failed to write report to {p}: {e}"))?;
     }
-    println!("{content}");
-    Ok(())
+    use std::io::Write;
+    writeln!(std::io::stdout().lock(), "{content}")
+        .map_err(|e| format!("failed to write report to stdout: {e}"))
 }
 
 const AUTH_REQUIREMENTS: &[&str] = &[
@@ -345,7 +350,15 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
     let parity_ok = parity_ref.all_assertions_passed()
         && matches!(parity_def.unexpected_failures().as_slice(), [entry] if
             entry.scenario == "allowance_expiry_enforcement"
-                && entry.status == sepcheck41::ParityStatus::UnexpectedDivergence);
+                && entry.status == sepcheck41::ParityStatus::UnexpectedDivergence
+                && entry.sac_outcome == sepcheck41::ParityExecutionOutcome::Succeeded
+                && matches!(&entry.custom_outcome,
+                    sepcheck41::ParityExecutionOutcome::ExpiredAllowanceSpent {
+                        expiration_ledger, spend_ledger, reported_allowance: 90, amount: 10,
+                        sender_before, sender_after, recipient_before, recipient_after,
+                    } if expiration_ledger.checked_add(1) == Some(*spend_ledger)
+                        && sender_before.checked_sub(10) == Some(*sender_after)
+                        && recipient_before.checked_add(10) == Some(*recipient_after)));
     let wasm_ok = wasm_report
         .as_ref()
         .map(|r| r.passed_interface_check())
@@ -361,7 +374,7 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
             "isolated_defects_caught": defects_ok,
             "authorization_enforcement_verified": auth_ok,
             "sac_parity_verified": parity_ok,
-            "external_wasm_verified": wasm_report.as_ref().map(|r| r.passed_interface_check())
+            "external_wasm_interface_verified": wasm_report.as_ref().map(|r| r.passed_interface_check())
         },
         "controls": {
             "sac_v2": sac_report,
@@ -382,7 +395,7 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
     });
 
     let rendered = if opts.format == "markdown" {
-        format!(
+        Ok(format!(
             "# sepcheck41 Flagship Verification Report\n\n- **Overall Passed:** {}\n- **Controls (SAC v2, Ref Vec, Ref Map):** {}\n- **Behavioral Negative Controls Matched ({}/{}):** {}\n- **Genuine Authorization Enforcement (SAC, Ref, MissingAuth mutant):** {}\n- **SAC Parity (Reference PASS + Defective FAIL):** {}\n- **External WASM:** {}\n",
             overall_passed,
             controls_ok,
@@ -395,12 +408,12 @@ fn run_flagship_verify(opts: &CliOpts<'_>) -> ExitCode {
                 .as_ref()
                 .map(|r| format!("{:?} (sha256={})", r.verdict, r.wasm_sha256))
                 .unwrap_or_else(|| "not supplied".to_string())
-        )
+        ))
     } else {
-        serde_json::to_string_pretty(&payload).unwrap_or_default()
+        serde_json::to_string_pretty(&payload)
     };
 
-    if let Err(e) = emit_output(&rendered, opts.out_path) {
+    if let Err(e) = emit_output(rendered, opts.out_path) {
         eprintln!("error: {e}");
         return ExitCode::from(2);
     }
@@ -440,11 +453,11 @@ fn main() -> ExitCode {
             };
             let report = SorobanHostRunner::run_against_real_sac();
             let rendered = match opts.format {
-                "markdown" => report.to_markdown(),
-                "sarif" => report.to_sarif().unwrap_or_default(),
-                _ => report.to_json().unwrap_or_default(),
+                "markdown" => Ok(report.to_markdown()),
+                "sarif" => report.to_sarif(),
+                _ => report.to_json(),
             };
-            if let Err(e) = emit_output(&rendered, opts.out_path) {
+            if let Err(e) = emit_output(rendered, opts.out_path) {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
@@ -469,22 +482,21 @@ fn main() -> ExitCode {
             let passed = sac_auth.all_passed()
                 && exact_mutant_failures(&missing_auth, &ref_auth, AUTH_REQUIREMENTS);
             let rendered = match opts.format {
-                "markdown" => format!(
+                "markdown" => Ok(format!(
                     "{}\n---\n\n{}\n---\n\n{}",
                     sac_auth.to_markdown(),
                     ref_auth.to_markdown(),
                     missing_auth.to_markdown()
-                ),
-                "sarif" => missing_auth.to_sarif().unwrap_or_default(),
+                )),
+                "sarif" => missing_auth.to_sarif(),
                 _ => serde_json::to_string_pretty(&serde_json::json!({
                     "sac_v2": sac_auth,
                     "reference": ref_auth,
                     "missing_auth_mutant": missing_auth,
                     "auth_enforcement_proven": passed
-                }))
-                .unwrap_or_default(),
+                })),
             };
-            if let Err(e) = emit_output(&rendered, opts.out_path) {
+            if let Err(e) = emit_output(rendered, opts.out_path) {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
@@ -505,24 +517,22 @@ fn main() -> ExitCode {
             let (ref_report, def_report) =
                 SorobanHostRunner::run_comparative_reference_vs_defective();
             let rendered = match opts.format {
-                "markdown" => {
-                    format!(
-                        "{}\n---\n\n{}",
-                        ref_report.to_markdown(),
-                        def_report.to_markdown()
-                    )
-                }
-                "sarif" => def_report.to_sarif().unwrap_or_default(),
+                "markdown" => Ok(format!(
+                    "{}\n---\n\n{}",
+                    ref_report.to_markdown(),
+                    def_report.to_markdown()
+                )),
+                "sarif" => def_report.to_sarif(),
                 _ => {
                     let combined = serde_json::json!({
                         "reference": ref_report,
                         "defective": def_report,
                         "falsifiable_divergence_proven": exact_mutant_failures(&def_report, &ref_report, &["SEP41-ALLOWANCE-BOUNDARY-09"])
                     });
-                    serde_json::to_string_pretty(&combined).unwrap_or_default()
+                    serde_json::to_string_pretty(&combined)
                 }
             };
-            if let Err(e) = emit_output(&rendered, opts.out_path) {
+            if let Err(e) = emit_output(rendered, opts.out_path) {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
@@ -546,11 +556,11 @@ fn main() -> ExitCode {
                 SacParityRunner::run_real_sac_parity_matrix()
             };
             let rendered = if opts.format == "markdown" {
-                matrix.to_markdown()
+                Ok(matrix.to_markdown())
             } else {
-                serde_json::to_string_pretty(&matrix).unwrap_or_default()
+                serde_json::to_string_pretty(&matrix)
             };
-            if let Err(e) = emit_output(&rendered, opts.out_path) {
+            if let Err(e) = emit_output(rendered, opts.out_path) {
                 eprintln!("error: {e}");
                 return ExitCode::from(2);
             }
@@ -576,11 +586,11 @@ fn main() -> ExitCode {
             match inspect_external_wasm_file(wasm_path) {
                 Ok(report) => {
                     let rendered = if opts.format == "markdown" {
-                        report.to_markdown()
+                        Ok(report.to_markdown())
                     } else {
-                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                        serde_json::to_string_pretty(&report)
                     };
-                    if let Err(e) = emit_output(&rendered, opts.out_path) {
+                    if let Err(e) = emit_output(rendered, opts.out_path) {
                         eprintln!("error: {e}");
                         return ExitCode::from(2);
                     }

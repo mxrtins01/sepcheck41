@@ -5,6 +5,8 @@ edition = "2021"
 authors = ["Oyin <bridgemedia001@gmail.com>"]
 description = "SEP-41 Soroban Token Behavioral Conformance and Interoperability Test Suite"
 license = "Apache-2.0 OR MIT"
+repository = "https://github.com/mxrtins01/sepcheck41"
+readme = "README.md"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }

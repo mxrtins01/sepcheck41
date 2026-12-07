@@ -1,0 +1,1039 @@
+{
+  "authorization": {
+    "missing_auth_mutant": {
+      "checks": [
+        {
+          "detail": "transfer auth enforcement failed (no_auth_err=false, preserved=false, wrong_signer_err=false, wrong_signer_preserved=false, valid_auth_ok=false)",
+          "passed": false,
+          "requirement_id": "SEP41-AUTH-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer-auth",
+          "status": "FAIL"
+        },
+        {
+          "detail": "approve auth enforcement failed (no_auth_err=false, wrong_signer_err=false, wrong_signer_preserved=false, valid_auth_ok=true)",
+          "passed": false,
+          "requirement_id": "SEP41-AUTH-APPROVE-02",
+          "spec_ref": "SEP-41#approve-auth",
+          "status": "FAIL"
+        },
+        {
+          "detail": "transfer_from auth enforcement failed (no_auth_err=false, wrong_signer_err=false, wrong_signer_preserved=false, valid_auth_ok=false)",
+          "passed": false,
+          "requirement_id": "SEP41-AUTH-TRANSFER-FROM-03",
+          "spec_ref": "SEP-41#transfer_from-auth",
+          "status": "FAIL"
+        },
+        {
+          "detail": "burn auth enforcement failed (no_auth_err=false, wrong_signer_err=false, wrong_signer_preserved=false, valid_auth_ok=false)",
+          "passed": false,
+          "requirement_id": "SEP41-AUTH-BURN-04",
+          "spec_ref": "SEP-41#burn-auth",
+          "status": "FAIL"
+        },
+        {
+          "detail": "burn_from auth enforcement failed (no_auth_err=true, wrong_signer_err=true, wrong_signer_preserved=true, valid_auth_ok=false)",
+          "passed": false,
+          "requirement_id": "SEP41-AUTH-BURN-FROM-05",
+          "spec_ref": "SEP-41#burn_from-auth",
+          "status": "FAIL"
+        }
+      ],
+      "emitted_host_events": 0,
+      "suite_kind": "auth-enforcement",
+      "target_name": "MissingAuthToken",
+      "verdict": "BEHAVIOR_FAIL"
+    },
+    "reference": {
+      "checks": [
+        {
+          "detail": "transfer rejected missing auth and wrong signer, succeeded with exact owner auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve rejected missing auth and wrong signer, succeeded with exact owner auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-APPROVE-02",
+          "spec_ref": "SEP-41#approve-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from rejected missing auth and owner-instead-of-spender signer, succeeded with spender auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-TRANSFER-FROM-03",
+          "spec_ref": "SEP-41#transfer_from-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn rejected missing auth and wrong signer, succeeded with exact owner auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-BURN-04",
+          "spec_ref": "SEP-41#burn-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn_from rejected missing auth and owner-instead-of-spender signer, succeeded with spender auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-BURN-FROM-05",
+          "spec_ref": "SEP-41#burn_from-auth",
+          "status": "PASS"
+        }
+      ],
+      "emitted_host_events": 0,
+      "suite_kind": "auth-enforcement",
+      "target_name": "ReferenceSep41Token",
+      "verdict": "BEHAVIOR_PASS"
+    },
+    "sac_v2": {
+      "checks": [
+        {
+          "detail": "transfer rejected missing auth and wrong signer, succeeded with exact owner auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve rejected missing auth and wrong signer, succeeded with exact owner auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-APPROVE-02",
+          "spec_ref": "SEP-41#approve-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from rejected missing auth and owner-instead-of-spender signer, succeeded with spender auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-TRANSFER-FROM-03",
+          "spec_ref": "SEP-41#transfer_from-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn rejected missing auth and wrong signer, succeeded with exact owner auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-BURN-04",
+          "spec_ref": "SEP-41#burn-auth",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn_from rejected missing auth and owner-instead-of-spender signer, succeeded with spender auth",
+          "passed": true,
+          "requirement_id": "SEP41-AUTH-BURN-FROM-05",
+          "spec_ref": "SEP-41#burn_from-auth",
+          "status": "PASS"
+        }
+      ],
+      "emitted_host_events": 0,
+      "suite_kind": "auth-enforcement",
+      "target_name": "StellarAssetContract-v2",
+      "verdict": "BEHAVIOR_PASS"
+    }
+  },
+  "controls": {
+    "reference_map_events": {
+      "checks": [
+        {
+          "detail": "direct transfer updated balances accurately and emitted valid Map transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "zero-amount transfer preserved balances and emitted valid transfer(0) event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-ZERO-02",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "self-transfer preserved sender balance and emitted valid transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-SELF-03",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve recorded allowance=250 until ledger 1050 and emitted valid Map approve event",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-04",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve overwrites prior allowance and allows amount=0 revocation with past live_until_ledger",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-OVERWRITE-05",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve with amount > 0 and live_until_ledger < current_ledger rejected without mutating allowance",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-PAST-LEDGER-06",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "negative approve amount rejected without mutating allowance",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-NEGATIVE-07",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from updated balances, decremented allowance to 100, and emitted valid transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-FROM-08",
+          "spec_ref": "SEP-41#transfer_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "allowance valid at ledger==1050 (100->80) and expired at ledger==1051 (allowance=0, transfer_from rejected)",
+          "passed": true,
+          "requirement_id": "SEP41-ALLOWANCE-BOUNDARY-09",
+          "spec_ref": "SEP-41#allowance",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from exceeding allowance rejected without mutating balances or allowance",
+          "passed": true,
+          "requirement_id": "SEP41-INSUFFICIENT-ALLOWANCE-10",
+          "spec_ref": "SEP-41#transfer_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn decremented holder balance and emitted valid Map burn event",
+          "passed": true,
+          "requirement_id": "SEP41-BURN-11",
+          "spec_ref": "SEP-41#burn",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn_from decremented balance & allowance and emitted valid burn event",
+          "passed": true,
+          "requirement_id": "SEP41-BURN-FROM-12",
+          "spec_ref": "SEP-41#burn_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "negative amounts rejected on transfer, transfer_from, burn, and burn_from without mutating balances",
+          "passed": true,
+          "requirement_id": "SEP41-NEGATIVE-AMOUNT-13",
+          "spec_ref": "SEP-41#amounts",
+          "status": "PASS"
+        },
+        {
+          "detail": "over-balance transfer, transfer_from, burn, and burn_from rejected without mutating balances or allowance",
+          "passed": true,
+          "requirement_id": "SEP41-INSUFFICIENT-BALANCE-14",
+          "spec_ref": "SEP-41#balances",
+          "status": "PASS"
+        },
+        {
+          "detail": "decimals=7, name and symbol non-empty",
+          "passed": true,
+          "requirement_id": "SEP41-METADATA-15",
+          "spec_ref": "SEP-41#metadata",
+          "status": "PASS"
+        },
+        {
+          "detail": "muxed transfer credited underlying address and emitted map event with to_muxed_id=1",
+          "passed": true,
+          "requirement_id": "SEP41-MUXED-TRANSFER-16",
+          "spec_ref": "SEP-41#transfer-muxed",
+          "status": "PASS"
+        }
+      ],
+      "emitted_host_events": 8,
+      "suite_kind": "behavioral",
+      "target_name": "MapEventsReferenceToken",
+      "verdict": "BEHAVIOR_PASS"
+    },
+    "reference_vec_events": {
+      "checks": [
+        {
+          "detail": "direct transfer updated balances accurately and emitted valid SingleValueOrVec transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "zero-amount transfer preserved balances and emitted valid transfer(0) event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-ZERO-02",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "self-transfer preserved sender balance and emitted valid transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-SELF-03",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve recorded allowance=250 until ledger 1050 and emitted valid SingleValueOrVec approve event",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-04",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve overwrites prior allowance and allows amount=0 revocation with past live_until_ledger",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-OVERWRITE-05",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve with amount > 0 and live_until_ledger < current_ledger rejected without mutating allowance",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-PAST-LEDGER-06",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "negative approve amount rejected without mutating allowance",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-NEGATIVE-07",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from updated balances, decremented allowance to 100, and emitted valid transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-FROM-08",
+          "spec_ref": "SEP-41#transfer_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "allowance valid at ledger==1050 (100->80) and expired at ledger==1051 (allowance=0, transfer_from rejected)",
+          "passed": true,
+          "requirement_id": "SEP41-ALLOWANCE-BOUNDARY-09",
+          "spec_ref": "SEP-41#allowance",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from exceeding allowance rejected without mutating balances or allowance",
+          "passed": true,
+          "requirement_id": "SEP41-INSUFFICIENT-ALLOWANCE-10",
+          "spec_ref": "SEP-41#transfer_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn decremented holder balance and emitted valid SingleValueOrVec burn event",
+          "passed": true,
+          "requirement_id": "SEP41-BURN-11",
+          "spec_ref": "SEP-41#burn",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn_from decremented balance & allowance and emitted valid burn event",
+          "passed": true,
+          "requirement_id": "SEP41-BURN-FROM-12",
+          "spec_ref": "SEP-41#burn_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "negative amounts rejected on transfer, transfer_from, burn, and burn_from without mutating balances",
+          "passed": true,
+          "requirement_id": "SEP41-NEGATIVE-AMOUNT-13",
+          "spec_ref": "SEP-41#amounts",
+          "status": "PASS"
+        },
+        {
+          "detail": "over-balance transfer, transfer_from, burn, and burn_from rejected without mutating balances or allowance",
+          "passed": true,
+          "requirement_id": "SEP41-INSUFFICIENT-BALANCE-14",
+          "spec_ref": "SEP-41#balances",
+          "status": "PASS"
+        },
+        {
+          "detail": "decimals=7, name and symbol non-empty",
+          "passed": true,
+          "requirement_id": "SEP41-METADATA-15",
+          "spec_ref": "SEP-41#metadata",
+          "status": "PASS"
+        },
+        {
+          "detail": "muxed transfer credited underlying address and emitted map event with to_muxed_id=1",
+          "passed": true,
+          "requirement_id": "SEP41-MUXED-TRANSFER-16",
+          "spec_ref": "SEP-41#transfer-muxed",
+          "status": "PASS"
+        }
+      ],
+      "emitted_host_events": 8,
+      "suite_kind": "behavioral",
+      "target_name": "ReferenceSep41Token",
+      "verdict": "BEHAVIOR_PASS"
+    },
+    "sac_v2": {
+      "checks": [
+        {
+          "detail": "direct transfer updated balances accurately and emitted valid SingleValueOrVec transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "zero-amount transfer preserved balances and emitted valid transfer(0) event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-ZERO-02",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "self-transfer preserved sender balance and emitted valid transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-SELF-03",
+          "spec_ref": "SEP-41#transfer",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve recorded allowance=250 until ledger 1050 and emitted valid SingleValueOrVec approve event",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-04",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve overwrites prior allowance and allows amount=0 revocation with past live_until_ledger",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-OVERWRITE-05",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "approve with amount > 0 and live_until_ledger < current_ledger rejected without mutating allowance",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-PAST-LEDGER-06",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "negative approve amount rejected without mutating allowance",
+          "passed": true,
+          "requirement_id": "SEP41-APPROVE-NEGATIVE-07",
+          "spec_ref": "SEP-41#approve",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from updated balances, decremented allowance to 100, and emitted valid transfer event",
+          "passed": true,
+          "requirement_id": "SEP41-TRANSFER-FROM-08",
+          "spec_ref": "SEP-41#transfer_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "allowance valid at ledger==1050 (100->80) and expired at ledger==1051 (allowance=0, transfer_from rejected)",
+          "passed": true,
+          "requirement_id": "SEP41-ALLOWANCE-BOUNDARY-09",
+          "spec_ref": "SEP-41#allowance",
+          "status": "PASS"
+        },
+        {
+          "detail": "transfer_from exceeding allowance rejected without mutating balances or allowance",
+          "passed": true,
+          "requirement_id": "SEP41-INSUFFICIENT-ALLOWANCE-10",
+          "spec_ref": "SEP-41#transfer_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn decremented holder balance and emitted valid SingleValueOrVec burn event",
+          "passed": true,
+          "requirement_id": "SEP41-BURN-11",
+          "spec_ref": "SEP-41#burn",
+          "status": "PASS"
+        },
+        {
+          "detail": "burn_from decremented balance & allowance and emitted valid burn event",
+          "passed": true,
+          "requirement_id": "SEP41-BURN-FROM-12",
+          "spec_ref": "SEP-41#burn_from",
+          "status": "PASS"
+        },
+        {
+          "detail": "negative amounts rejected on transfer, transfer_from, burn, and burn_from without mutating balances",
+          "passed": true,
+          "requirement_id": "SEP41-NEGATIVE-AMOUNT-13",
+          "spec_ref": "SEP-41#amounts",
+          "status": "PASS"
+        },
+        {
+          "detail": "over-balance transfer, transfer_from, burn, and burn_from rejected without mutating balances or allowance",
+          "passed": true,
+          "requirement_id": "SEP41-INSUFFICIENT-BALANCE-14",
+          "spec_ref": "SEP-41#balances",
+          "status": "PASS"
+        },
+        {
+          "detail": "decimals=7, name and symbol non-empty",
+          "passed": true,
+          "requirement_id": "SEP41-METADATA-15",
+          "spec_ref": "SEP-41#metadata",
+          "status": "PASS"
+        },
+        {
+          "detail": "SAC accepted MuxedAddress(id=42041) transfer to issuer, debited sender, and emitted CAP-46-6 burn event",
+          "passed": true,
+          "requirement_id": "SEP41-MUXED-TRANSFER-16",
+          "spec_ref": "SEP-41#transfer-muxed",
+          "status": "PASS"
+        }
+      ],
+      "emitted_host_events": 8,
+      "suite_kind": "behavioral",
+      "target_name": "StellarAssetContract-v2",
+      "verdict": "BEHAVIOR_PASS"
+    }
+  },
+  "external_wasm": {
+    "byte_size": 4959,
+    "constructor_input_types": [],
+    "contract_spec_parsed": true,
+    "exported_functions": [
+      "allowance",
+      "approve",
+      "balance",
+      "burn",
+      "burn_from",
+      "decimals",
+      "name",
+      "symbol",
+      "transfer",
+      "transfer_from"
+    ],
+    "has_contract_spec": true,
+    "host_registered": true,
+    "host_registration_error": null,
+    "live_decimals_probe": 7,
+    "live_read_probes": [
+      {
+        "detail": "returned 7",
+        "passed": true,
+        "probe": "decimals"
+      },
+      {
+        "detail": "returned String",
+        "passed": true,
+        "probe": "name"
+      },
+      {
+        "detail": "returned String",
+        "passed": true,
+        "probe": "symbol"
+      },
+      {
+        "detail": "returned 0",
+        "passed": true,
+        "probe": "balance"
+      },
+      {
+        "detail": "returned 0",
+        "passed": true,
+        "probe": "allowance"
+      }
+    ],
+    "live_read_probes_passed": 5,
+    "live_read_probes_total": 5,
+    "missing_sep41_exports": [],
+    "path": "fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm",
+    "scope_note": "External WASM inspection verifies WASM validity, contractspecv0 SEP-41 signatures, required exports, Soroban host registration, and 5 read-only probes (decimals, name, symbol, balance, allowance). It does NOT verify stateful mutation conformance for arbitrary uninitialized WASMs.",
+    "spec_functions": [
+      {
+        "input_count": 2,
+        "input_types": [
+          "Address",
+          "I128"
+        ],
+        "name": "burn",
+        "output_types": []
+      },
+      {
+        "input_count": 0,
+        "input_types": [],
+        "name": "name",
+        "output_types": [
+          "String"
+        ]
+      },
+      {
+        "input_count": 0,
+        "input_types": [],
+        "name": "symbol",
+        "output_types": [
+          "String"
+        ]
+      },
+      {
+        "input_count": 4,
+        "input_types": [
+          "Address",
+          "Address",
+          "I128",
+          "U32"
+        ],
+        "name": "approve",
+        "output_types": []
+      },
+      {
+        "input_count": 1,
+        "input_types": [
+          "Address"
+        ],
+        "name": "balance",
+        "output_types": [
+          "I128"
+        ]
+      },
+      {
+        "input_count": 0,
+        "input_types": [],
+        "name": "decimals",
+        "output_types": [
+          "U32"
+        ]
+      },
+      {
+        "input_count": 3,
+        "input_types": [
+          "Address",
+          "MuxedAddress",
+          "I128"
+        ],
+        "name": "transfer",
+        "output_types": []
+      },
+      {
+        "input_count": 2,
+        "input_types": [
+          "Address",
+          "Address"
+        ],
+        "name": "allowance",
+        "output_types": [
+          "I128"
+        ]
+      },
+      {
+        "input_count": 3,
+        "input_types": [
+          "Address",
+          "Address",
+          "I128"
+        ],
+        "name": "burn_from",
+        "output_types": []
+      },
+      {
+        "input_count": 4,
+        "input_types": [
+          "Address",
+          "Address",
+          "Address",
+          "I128"
+        ],
+        "name": "transfer_from",
+        "output_types": []
+      }
+    ],
+    "spec_signature_errors": [],
+    "valid_wasm_header": true,
+    "verdict": "INTERFACE_VALID",
+    "wasm_sha256": "8ed2758c44dcb98879b0264ee7af1e162484f44d27bb70f70c3fbf3aa9db0955",
+    "wasm_validation_error": null
+  },
+  "isolated_defects": [
+    {
+      "actual_failed_requirements": [
+        "SEP41-ALLOWANCE-BOUNDARY-09"
+      ],
+      "defect_caught": true,
+      "diagnostics": [
+        {
+          "detail": "allowance expiry boundary violated: at_boundary_allow=100, at_boundary_spend_ok=true, expired_allow=80, expired_spend_rejected=false",
+          "passed": false,
+          "requirement_id": "SEP41-ALLOWANCE-BOUNDARY-09",
+          "spec_ref": "SEP-41#allowance",
+          "status": "FAIL"
+        }
+      ],
+      "expected_failed_requirements": [
+        "SEP41-ALLOWANCE-BOUNDARY-09"
+      ],
+      "target_name": "DefectiveSep41Token",
+      "verdict": "BEHAVIOR_FAIL"
+    },
+    {
+      "actual_failed_requirements": [
+        "SEP41-TRANSFER-01",
+        "SEP41-TRANSFER-ZERO-02",
+        "SEP41-TRANSFER-SELF-03",
+        "SEP41-APPROVE-04",
+        "SEP41-TRANSFER-FROM-08",
+        "SEP41-BURN-11",
+        "SEP41-BURN-FROM-12",
+        "SEP41-MUXED-TRANSFER-16"
+      ],
+      "defect_caught": true,
+      "diagnostics": [
+        {
+          "detail": "missing SEP-41 'transfer' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "missing SEP-41 'transfer' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-ZERO-02",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "missing SEP-41 'transfer' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-SELF-03",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "missing SEP-41 'approve' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-APPROVE-04",
+          "spec_ref": "SEP-41#approve-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "missing SEP-41 'transfer' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-FROM-08",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "missing SEP-41 'burn' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-BURN-11",
+          "spec_ref": "SEP-41#burn-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "missing SEP-41 'burn' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-BURN-FROM-12",
+          "spec_ref": "SEP-41#burn-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "missing SEP-41 'transfer' event (observed 0 contract events)",
+          "passed": false,
+          "requirement_id": "SEP41-MUXED-TRANSFER-16",
+          "spec_ref": "SEP-41#transfer-muxed",
+          "status": "FAIL"
+        }
+      ],
+      "expected_failed_requirements": [
+        "SEP41-TRANSFER-01",
+        "SEP41-TRANSFER-ZERO-02",
+        "SEP41-TRANSFER-SELF-03",
+        "SEP41-APPROVE-04",
+        "SEP41-TRANSFER-FROM-08",
+        "SEP41-BURN-11",
+        "SEP41-BURN-FROM-12",
+        "SEP41-MUXED-TRANSFER-16"
+      ],
+      "target_name": "MissingEventsToken",
+      "verdict": "BEHAVIOR_FAIL"
+    },
+    {
+      "actual_failed_requirements": [
+        "SEP41-TRANSFER-01",
+        "SEP41-TRANSFER-ZERO-02",
+        "SEP41-TRANSFER-SELF-03",
+        "SEP41-TRANSFER-FROM-08",
+        "SEP41-MUXED-TRANSFER-16"
+      ],
+      "defect_caught": true,
+      "diagnostics": [
+        {
+          "detail": "transfer event amount mismatch: got Some(101), expected 100",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "transfer event amount mismatch: got Some(1), expected 0",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-ZERO-02",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "transfer event amount mismatch: got Some(26), expected 25",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-SELF-03",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "transfer event amount mismatch: got Some(151), expected 150",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-FROM-08",
+          "spec_ref": "SEP-41#transfer-event",
+          "status": "FAIL"
+        },
+        {
+          "detail": "transfer map amount mismatch: got Some(16), expected 15",
+          "passed": false,
+          "requirement_id": "SEP41-MUXED-TRANSFER-16",
+          "spec_ref": "SEP-41#transfer-muxed",
+          "status": "FAIL"
+        }
+      ],
+      "expected_failed_requirements": [
+        "SEP41-TRANSFER-01",
+        "SEP41-TRANSFER-ZERO-02",
+        "SEP41-TRANSFER-SELF-03",
+        "SEP41-TRANSFER-FROM-08",
+        "SEP41-MUXED-TRANSFER-16"
+      ],
+      "target_name": "WrongEventPayloadToken",
+      "verdict": "BEHAVIOR_FAIL"
+    },
+    {
+      "actual_failed_requirements": [
+        "SEP41-NEGATIVE-AMOUNT-13"
+      ],
+      "defect_caught": true,
+      "diagnostics": [
+        {
+          "detail": "negative amount rejection failed (tx=false, tf=true, burn=true, bf=true, state_ok=false)",
+          "passed": false,
+          "requirement_id": "SEP41-NEGATIVE-AMOUNT-13",
+          "spec_ref": "SEP-41#amounts",
+          "status": "FAIL"
+        }
+      ],
+      "expected_failed_requirements": [
+        "SEP41-NEGATIVE-AMOUNT-13"
+      ],
+      "target_name": "NegativeAmountToken",
+      "verdict": "BEHAVIOR_FAIL"
+    },
+    {
+      "actual_failed_requirements": [
+        "SEP41-TRANSFER-01",
+        "SEP41-TRANSFER-SELF-03",
+        "SEP41-MUXED-TRANSFER-16"
+      ],
+      "defect_caught": true,
+      "diagnostics": [
+        {
+          "detail": "balance mismatch after transfer(100): alice 1000->900, bob 0->99",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-01",
+          "spec_ref": "SEP-41#transfer",
+          "status": "FAIL"
+        },
+        {
+          "detail": "self-transfer mutated balance: 900 -> 899",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-SELF-03",
+          "spec_ref": "SEP-41#transfer",
+          "status": "FAIL"
+        },
+        {
+          "detail": "muxed transfer did not update sender/recipient balances accurately",
+          "passed": false,
+          "requirement_id": "SEP41-MUXED-TRANSFER-16",
+          "spec_ref": "SEP-41#transfer-muxed",
+          "status": "FAIL"
+        }
+      ],
+      "expected_failed_requirements": [
+        "SEP41-TRANSFER-01",
+        "SEP41-TRANSFER-SELF-03",
+        "SEP41-MUXED-TRANSFER-16"
+      ],
+      "target_name": "WrongBalanceMutationToken",
+      "verdict": "BEHAVIOR_FAIL"
+    },
+    {
+      "actual_failed_requirements": [
+        "SEP41-TRANSFER-FROM-08",
+        "SEP41-ALLOWANCE-BOUNDARY-09"
+      ],
+      "defect_caught": true,
+      "diagnostics": [
+        {
+          "detail": "transfer_from state mismatch: bal_ok=true, remaining_allowance=250 (expected 100)",
+          "passed": false,
+          "requirement_id": "SEP41-TRANSFER-FROM-08",
+          "spec_ref": "SEP-41#transfer_from",
+          "status": "FAIL"
+        },
+        {
+          "detail": "allowance expiry boundary violated: at_boundary_allow=250, at_boundary_spend_ok=false, expired_allow=0, expired_spend_rejected=true",
+          "passed": false,
+          "requirement_id": "SEP41-ALLOWANCE-BOUNDARY-09",
+          "spec_ref": "SEP-41#allowance",
+          "status": "FAIL"
+        }
+      ],
+      "expected_failed_requirements": [
+        "SEP41-TRANSFER-FROM-08",
+        "SEP41-ALLOWANCE-BOUNDARY-09"
+      ],
+      "target_name": "WrongAllowanceMutationToken",
+      "verdict": "BEHAVIOR_FAIL"
+    },
+    {
+      "actual_failed_requirements": [
+        "SEP41-APPROVE-PAST-LEDGER-06"
+      ],
+      "defect_caught": true,
+      "diagnostics": [
+        {
+          "detail": "expected rejection for past live_until_ledger=999 (rejected=false, allowance 250->0)",
+          "passed": false,
+          "requirement_id": "SEP41-APPROVE-PAST-LEDGER-06",
+          "spec_ref": "SEP-41#approve",
+          "status": "FAIL"
+        }
+      ],
+      "expected_failed_requirements": [
+        "SEP41-APPROVE-PAST-LEDGER-06"
+      ],
+      "target_name": "AcceptsPastApproveToken",
+      "verdict": "BEHAVIOR_FAIL"
+    }
+  ],
+  "overall_passed": true,
+  "parity": {
+    "defective_vs_sac": {
+      "custom_target": "DefectiveSep41Token",
+      "entries": [
+        {
+          "custom_outcome": "SUCCEEDED",
+          "custom_token_succeeded": true,
+          "detail": "identical SEP-41 transfer executed against both SAC v2 and custom token",
+          "diverged": false,
+          "expectation": "MUST_MATCH_BOTH_SUCCEED",
+          "sac_outcome": "SUCCEEDED",
+          "sac_succeeded": true,
+          "scenario": "standard_transfer",
+          "status": "MATCH"
+        },
+        {
+          "custom_outcome": "SUCCEEDED",
+          "custom_token_succeeded": true,
+          "detail": "SAC blocks transfer after issuer set_authorized(false); custom SEP-41 token has no Stellar trustline freeze",
+          "diverged": true,
+          "expectation": "EXPECTED_SAC_REJECTS_CUSTOM_SUCCEEDS",
+          "sac_outcome": {
+            "REJECTED": "Error(Contract, #11)"
+          },
+          "sac_succeeded": false,
+          "scenario": "deauthorized_trustline_transfer",
+          "status": "EXPECTED_DIVERGENCE"
+        },
+        {
+          "custom_outcome": {
+            "REJECTED": "Error(Context, InvalidAction)"
+          },
+          "custom_token_succeeded": false,
+          "detail": "SAC executes issuer clawback + valid SEP-41 clawback event; custom SEP-41 contract rejects missing clawback entrypoint",
+          "diverged": true,
+          "expectation": "EXPECTED_SAC_SUCCEEDS_CUSTOM_REJECTS",
+          "sac_outcome": "SUCCEEDED",
+          "sac_succeeded": true,
+          "scenario": "issuer_clawback",
+          "status": "EXPECTED_DIVERGENCE"
+        },
+        {
+          "custom_outcome": {
+            "REJECTED": "approval=Ok(Ok(())), initial=Ok(Ok(100)), boundary=(Ok(Ok(100)), (350, 150), Ok(Ok(())), (340, 160), Ok(Ok(90))), expired=Ok(Ok(90)), spend=Ok(Ok(())), balances=(340, 160)->(330, 170)"
+          },
+          "custom_token_succeeded": false,
+          "detail": "Allowance must be 100 through the expiration ledger and zero on the next ledger. Rejected spending must preserve balances.",
+          "diverged": true,
+          "expectation": "MUST_MATCH_BOTH_SUCCEED",
+          "sac_outcome": "SUCCEEDED",
+          "sac_succeeded": true,
+          "scenario": "allowance_expiry_enforcement",
+          "status": "UNEXPECTED_DIVERGENCE"
+        }
+      ]
+    },
+    "reference_vs_sac": {
+      "custom_target": "ReferenceSep41Token",
+      "entries": [
+        {
+          "custom_outcome": "SUCCEEDED",
+          "custom_token_succeeded": true,
+          "detail": "identical SEP-41 transfer executed against both SAC v2 and custom token",
+          "diverged": false,
+          "expectation": "MUST_MATCH_BOTH_SUCCEED",
+          "sac_outcome": "SUCCEEDED",
+          "sac_succeeded": true,
+          "scenario": "standard_transfer",
+          "status": "MATCH"
+        },
+        {
+          "custom_outcome": "SUCCEEDED",
+          "custom_token_succeeded": true,
+          "detail": "SAC blocks transfer after issuer set_authorized(false); custom SEP-41 token has no Stellar trustline freeze",
+          "diverged": true,
+          "expectation": "EXPECTED_SAC_REJECTS_CUSTOM_SUCCEEDS",
+          "sac_outcome": {
+            "REJECTED": "Error(Contract, #11)"
+          },
+          "sac_succeeded": false,
+          "scenario": "deauthorized_trustline_transfer",
+          "status": "EXPECTED_DIVERGENCE"
+        },
+        {
+          "custom_outcome": {
+            "REJECTED": "Error(Context, InvalidAction)"
+          },
+          "custom_token_succeeded": false,
+          "detail": "SAC executes issuer clawback + valid SEP-41 clawback event; custom SEP-41 contract rejects missing clawback entrypoint",
+          "diverged": true,
+          "expectation": "EXPECTED_SAC_SUCCEEDS_CUSTOM_REJECTS",
+          "sac_outcome": "SUCCEEDED",
+          "sac_succeeded": true,
+          "scenario": "issuer_clawback",
+          "status": "EXPECTED_DIVERGENCE"
+        },
+        {
+          "custom_outcome": "SUCCEEDED",
+          "custom_token_succeeded": true,
+          "detail": "Allowance must be 100 through the expiration ledger and zero on the next ledger. Rejected spending must preserve balances.",
+          "diverged": false,
+          "expectation": "MUST_MATCH_BOTH_SUCCEED",
+          "sac_outcome": "SUCCEEDED",
+          "sac_succeeded": true,
+          "scenario": "allowance_expiry_enforcement",
+          "status": "MATCH"
+        }
+      ]
+    }
+  },
+  "summary": {
+    "authorization_enforcement_verified": true,
+    "controls_passed": true,
+    "external_wasm_verified": true,
+    "isolated_defects_caught": true,
+    "sac_parity_verified": true
+  },
+  "tool": "sepcheck41",
+  "version": "0.1.0"
+}

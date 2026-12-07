@@ -8,6 +8,7 @@ pub mod token_runner;
 pub mod types;
 pub mod wasm_loader;
 
+/// Legacy in-memory Rust token simulator (retained for existing callers; not Soroban host evidence).
 pub use events::{EmittedTokenEvent, TokenEventType};
 pub use fixture_tokens::{
     AcceptsPastApproveToken, AcceptsPastApproveTokenClient, DefectiveSep41Token,
@@ -21,6 +22,7 @@ pub use host_runner::{
     classify_verdict, CheckStatus, HostCheckOutcome, HostConformanceReport, OverallVerdict,
     SorobanHostRunner,
 };
+/// Legacy in-memory Rust scorecard helper (retained for existing callers; not Soroban host evidence).
 pub use reporter::TokenScorecard;
 pub use sac_parity::{
     classify_parity_entry, ParityExecutionOutcome, ParityExpectation, ParityStatus, SacParityEntry,
@@ -31,7 +33,9 @@ pub use sep41_events::{
     validate_mint_event, validate_transfer_event, EventDataFormat, ParsedSep41Event,
     Sep41EventKind,
 };
+/// Legacy in-memory Rust token simulator (retained for existing callers; not Soroban host evidence).
 pub use token_runner::{TokenError, TokenRunner};
+/// Legacy in-memory Rust token state types (retained for existing callers; not Soroban host evidence).
 pub use types::{AllowanceEntry, MockTokenState, TokenMetadata};
 pub use wasm_loader::{
     classify_wasm_verdict, inspect_external_wasm_bytes, inspect_external_wasm_file,

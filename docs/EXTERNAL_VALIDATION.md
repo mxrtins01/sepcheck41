@@ -21,7 +21,7 @@ git -C "$OZ_SOURCE" checkout --detach 122209bad50fef4da5fef87187ad01b24509eb82
 sha256sum "$OZ_ARTIFACTS"/*.wasm
 ```
 
-From the sepcheck41 checkout at the [evidenced revision](EVIDENCE.md#published-revision-and-hosted-results), run `cargo run --locked -- wasm "$OZ_ARTIFACTS/fungible_pausable_example.wasm" --format json`. Repeat with each filename below. Each inspection returned exit `1` with the verdict shown.
+For the historical inspection, run from revision `1834e5c`: `cargo run --locked -- wasm "$OZ_ARTIFACTS/fungible_pausable_example.wasm" --format json`. Repeat with each filename below. Each inspection returned exit `1` with the verdict shown.
 
 | Artifact | SHA-256 | Verdict and reason |
 | --- | --- | --- |
@@ -38,11 +38,12 @@ The unmodified `fungible_pausable_example.wasm` with the hash above passed all 1
 
 The result covers one binary in its initial unpaused state and the listed SEP-41 cases. Pause administration, other external binaries and full SEP-41 compliance remain outside the experiment. The stock `wasm` command still reports `INCONCLUSIVE` for this binary. The hosted flagship run did not include the experiment. [Host checks](SEP41_COVERAGE.md)
 
-To reproduce, first build the pausable example above. From the sepcheck41 checkout, create a temporary copy of the exact verifier revision. Save the Rust snippet below as `examples/oz_pausable.rs` in that copy.
+To reproduce, first build the pausable example above. For the historical result use revision `1834e5c`. To replay on your current checkout, copy the local source into a temporary directory. Save the Rust snippet below as `examples/oz_pausable.rs` in that copy.
 
 ```bash
 HOST_COPY=$(mktemp -d)
-git archive 1834e5ceb0f16c6a3a4abb51dfbbf42a63661802 | tar -x -C "$HOST_COPY"
+cp -R Cargo.toml Cargo.lock rust-toolchain.toml src "$HOST_COPY/"
+mkdir -p "$HOST_COPY/examples"
 cd "$HOST_COPY"
 ```
 
@@ -100,4 +101,4 @@ printf '%s  %s\n' "$PAUSABLE_SHA" "$PAUSABLE_WASM" | sha256sum -c - &&
   ' oz-pausable-stateful.json
 ```
 
-The checksum must match before execution. Expect exit `0` and `true` from the JSON assertion.
+The checksum must match before execution. Expect exit `0` and `true` from the JSON assertion. The pinned pausable artifact was rebuilt and the stateful replay was repeated locally on 2026-12-07. This is an independent implementation sample, with no external adoption or hosted execution attached to it.

@@ -1,48 +1,26 @@
-# Contributing to `sepcheck41`
+# Contributing to sepcheck41
 
-Thank you for your interest in improving SEP-41 behavioral conformance testing for Soroban tokens.
-
-## Prerequisites
-
-- Rust 1.95.0 and Stellar CLI 28.1.0 for the verification script
-- WebAssembly target for compiling the reference WASM fixture:
-  ```bash
-  rustup target add wasm32v1-none
-  ```
-
-## Local Development & Verification
+Install Rust through rustup. The checkout selects Rust 1.95.0, rustfmt, Clippy and `wasm32v1-none`. Full verification also uses Bash, Python 3.9+ and Stellar CLI 28.1.0. [Toolchain and setup](docs/REPRODUCIBILITY.md)
 
 ```bash
-# Format and lint
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-
-# Run all unit, host, parity, state-machine, and CLI E2E tests
-cargo test --locked
-
-# Run the full single-command flagship verification experiment
-./scripts/verify-all.sh
+cargo clippy --locked --all-targets -- -D warnings
+bash scripts/run-host-conformance.sh
+bash scripts/verify-all.sh ./target/evidence
 ```
 
-## Contribution Guidelines
+The scripts run Rust tests in a temporary source copy to isolate SDK snapshots. Use the full verification for changes to the fixture, CLI, reports or assertions. It builds the actual WASM and retains the checked outputs in the optional argument directory. The [CLI and Rust guide](docs/CLI_GUIDE.md) shows how stateful setup differs from inspection.
 
-1. Every behavioral conformance check must map to an explicit [SEP-0041](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md) requirement.
-2. Every new behavioral check should include:
-   - A positive control proving conformant tokens pass (`StellarAssetContract-v2` and `ReferenceSep41Token`).
-   - An isolated single-defect negative control proving a deliberately non-conformant token fails with an actionable diagnostic.
-3. Never use `env.mock_all_auths()` inside authorization-enforcement tests.
-4. Keep external WASM verdicts honest: never report interface-only or partial read-probe checks as full behavioral conformance.
+Map changed checks to the relevant SEP-41 clause or label them as harness-specific. For a changed assertion, include a working control and a regression that fails for the intended reason. Use targeted authorization in the authorization suite. Preserve the distinction between a setup error, a measured invariant violation and an incomplete result.
 
-## Open Engineering Areas (Contributor Runway)
+## Contributor runway
 
-1. **Constructor / Provisioning Adapter for External WASMs:** Support a declarative JSON constructor + mint provisioning profile so `sepcheck41 wasm` can execute stateful behavioral checks against arbitrary external `.wasm` tokens with custom constructors (e.g. OpenZeppelin Stellar Contracts).
-2. **Additional SEP-41 Edge-Case Coverage:** Overflow/i128::MAX boundary checks, repeated `approve` TTL extension behavior, and `transfer_from` / `burn_from` zero-amount calls with expired or missing allowances.
-3. **Additional External Token Validation Targets:** Validate unmodified upstream WASM builds of Soroswap LP tokens, Blend pool tokens, and OpenZeppelin pausable/capped SEP-41 variants.
-4. **Property-Based Host Fuzzing:** Add `proptest` state-machine generators over Soroban host sequences to fuzz balance conservation, allowance expiry, and auth invariants.
-5. **Custom-Account & Signature Auth Testing:** Extend `auth` beyond source-account `MockAuth` to custom smart-account `__check_auth` contracts and multi-signer sub-invocations.
-6. **CAP-0067 / Additional Topic Interoperability Checks:** Add fixture coverage for CAP-0067-specific optional topic contents and legacy SAC memo encodings. The current validator accepts extra topics and symbol-keyed map entries.
-7. **Deterministic JSON Schema & GitHub Code Scanning SARIF Annotations:** Publish a versioned JSON Schema for `verify` / `sac` / `wasm` reports and add line/artifact location metadata to SARIF outputs.
+1. Exercise maximum amounts, zero-amount delegated transfers, and changes to allowance expiry on overwrite.
+2. Expand delegated-burn boundary checks, including rollback and expiry preservation after repeated burns.
+3. Add a protocol-specific replay before extending the supported host range.
+4. Model custom-account signer and sub-invocation authorization separately from the root mock cases.
+5. Extend SAC comparisons to funded non-issuer classic trustlines and legacy memo events.
+6. Publish a versioned JSON report schema and improve diagnostics for interrupted stateful cases.
+7. Evaluate reusing a compatible stateful fuzzer for generated sequences alongside the fixed SEP-41 cases.
 
-## License
-
-Dual-licensed under `Apache-2.0 OR MIT` (see [LICENSE-APACHE](LICENSE-APACHE) and [LICENSE-MIT](LICENSE-MIT)). By submitting a pull request, you agree that your contribution is licensed under the same dual license.
+Changes use the existing `Apache-2.0 OR MIT` license. [Apache-2.0](LICENSE-APACHE) · [MIT](LICENSE-MIT)

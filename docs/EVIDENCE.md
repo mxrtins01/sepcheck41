@@ -2,44 +2,30 @@
 
 ## Published revision and hosted results
 
-GitHub Actions run `47001895188` succeeded for commit `1834e5ceb0f16c6a3a4abb51dfbbf42a63661802` (`1834e5c`) on `main`. The run's `head_sha` matches the commit exactly. All six verification stages passed, including 54 Rust tests with zero failures or ignored tests. [Source commit](https://github.com/mxrtins01/sepcheck41/commit/1834e5ceb0f16c6a3a4abb51dfbbf42a63661802) · [Hosted run](https://github.com/mxrtins01/sepcheck41/actions/runs/47001895188)
+GitHub Actions run `47734013002` succeeded on `main` with source and execution SHA `e8825679ebb1a599934bccefb5ad982210d4ec74`. The job log records 56 Rust tests passed, zero failures and zero ignored tests. The hosted job ran the six stages defined at that revision on Ubuntu 26.04 x86_64, image `20261129.15.1`. That older script checked the negative parity exit status. The hosted report contains the parity result, but the job did not independently decode the standalone negative output. [Source](https://github.com/mxrtins01/sepcheck41/tree/e8825679ebb1a599934bccefb5ad982210d4ec74) · [Hosted job](https://github.com/mxrtins01/sepcheck41/actions/runs/47734013002/job/146349700578)
 
-The workflow uploads `sepcheck41-verification-reports` with 30-day retention. The reports can be regenerated locally after the download expires. [Workflow](../.github/workflows/ci.yml)
+Artifact `16022514972` was downloadable on 2026-12-07 and expires on 2027-01-06 at 02:13:36 UTC. The downloaded ZIP SHA-256 matched the API digest `3cecb711a171c4babb6986c936adbfdfa9b51187b7aea1ed9ebf3200a2fb1624`. The repository has copies of the three members for retention after the Actions artifact expires. Their provenance applies to the SHA above. [Artifact](https://github.com/mxrtins01/sepcheck41/actions/runs/47734013002/artifacts/16022514972) · [Member checksums](evidence/e882567/SHA256SUMS)
 
 | Artifact member | Observed result |
 | --- | --- |
-| `verify-report.json` | `overall_passed: true`, with host controls, exact mutant results, authorization, SAC parity and inspection of the repository-built reference WASM. The `external_wasm_verified` summary field reflects the interface and read-probe gate on that binary. |
-| `compare.sarif.json` | SARIF 2.1.0 with one deliberate error result, `SEP41-ALLOWANCE-BOUNDARY-09`, from the defective allowance fixture. `compare` writes the report before returning its verdict. Exit `0` confirms the exact expected failure set. |
-| `verification-versions.txt` | Exact checkout SHA, Rust and Cargo 1.95.0, Stellar CLI 28.1.0, Soroban SDK 29.0.1, and Stellar XDR 28.0.0. |
+| [Flagship JSON](evidence/e882567/verify-report.json) | All three 16-check controls passed, both five-check authorization controls passed, all seven behavioral mutants and the authorization mutant matched their expected failures, and the WASM inspector returned `INTERFACE_VALID`. |
+| [Comparison SARIF](evidence/e882567/compare.sarif.json) | SARIF 2.1.0 with one deliberate finding, `SEP41-ALLOWANCE-BOUNDARY-09`. |
+| [Execution versions](evidence/e882567/verification-versions.txt) | Exact checkout SHA, Rust and Cargo 1.95.0, Stellar CLI 28.1.0, SDK 29.0.1 and Stellar XDR 28.0.0. The lockfile pins host 29.0.1. |
 
-The locked host is `soroban-env-host` 29.0.1 and the SDK's local test environment defaults to protocol 29. The reference fixture uses `wasm32v1-none`. SDK 30 builds of the fixture and Protocol 30 runtime behavior remain unverified. [Toolchain setup](REPRODUCIBILITY.md) · [Dependency lock](../Cargo.lock)
+The retained flagship JSON captures a successful post-expiry spend on the defective fixture. It read an allowance of 90 and transferred 10, changing sampled balances from `(340, 160)` to `(330, 170)`. The reference and SAC passed the matched expiry scenario. The recorded binary was 4,959 bytes with SHA-256 `8ed2758c44dcb98879b0264ee7af1e162484f44d27bb70f70c3fbf3aa9db0955`. The historical archive contains the WASM hash through the inspector report. [Historical JSON](evidence/e882567/verify-report.json)
 
 ## Reproduce the evidence
 
-From a fresh clone, install the pinned toolchain and check out the evidenced revision. The flagship script checks formatting, runs Clippy with warnings denied and the full locked test suite, builds the reference WASM, exercises both report exporters, and requires exit `1` from the defective parity command. The script runs tests in a temporary source copy. [Verification script](../scripts/verify-all.sh)
+To replay the hosted source, check out its pinned SHA and use the toolchain in the reproduction guide. To check the retained file identities, run `sha256sum -c SHA256SUMS` from `docs/evidence/e882567`. [Toolchain](REPRODUCIBILITY.md)
 
 ```bash
 git clone https://github.com/mxrtins01/sepcheck41.git
 cd sepcheck41
-git checkout --detach 1834e5ceb0f16c6a3a4abb51dfbbf42a63661802
+git checkout --detach e8825679ebb1a599934bccefb5ad982210d4ec74
 bash scripts/verify-all.sh
 ```
 
-The flagship script uses temporary report files. To save the same outputs as CI, run the following from the checkout after the build. The two report commands exit `0` on the evidenced revision.
-
-```bash
-REF_WASM=fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm
-cargo run -q --locked -- verify --wasm "$REF_WASM" --format json --out verify-report.json
-cargo run -q --locked -- compare --format sarif --out compare.sarif.json
-{
-  git rev-parse HEAD
-  rustc --version
-  cargo --version
-  stellar --version
-  cargo tree --locked -i soroban-sdk --depth 0
-  cargo tree --locked -i stellar-xdr --depth 0
-} > verification-versions.txt
-```
+The updated workflow is pending hosted verification. From the updated checkout, `bash scripts/verify-all.sh ./target/evidence` runs formatting, locked Clippy and tests, builds the reference WASM into a fresh output directory, and executes the actual CLI binary. It validates the independent positive and expected-negative parity reports, ties the inspector report to the binary hash, and checks the exact SARIF rule. The optional directory retains the verified reports and binary. [Verification script](../scripts/verify-all.sh) · [Independent report checks](../scripts/check-flagship-reports.py)
 
 ## Behavioral host verification
 
@@ -49,7 +35,7 @@ The behavioral scenarios and parity comparisons use blanket mock authorization t
 
 ## SAC parity
 
-The reference matrix contains two matches and two expected differences. The runtime verdict requires a nonempty matrix and accepts only reported entries marked `MATCH` or `EXPECTED_DIVERGENCE`. The integration test separately requires the four named scenarios below. [Parity runner](../src/sac_parity.rs) · [Parity tests](../tests/sac_parity_test.rs)
+The reference matrix contains two matches and two expected differences. The independent report checker requires exactly the four scenarios below and verifies the expired-spend observation separately from the process exit code. [Parity runner](../src/sac_parity.rs) · [Parity tests](../tests/sac_parity_test.rs)
 
 | Scenario | Assertions |
 | --- | --- |
@@ -79,7 +65,7 @@ The table omits the common `SEP41-` prefix. Every row matched its exact failure 
 
 ## WASM inspection and external contracts
 
-The inspector validates the WASM module, decodes `contractspecv0` XDR, checks the input and output types and arity of all ten SEP-41 declarations, and checks for the required function exports. `transfer` declares a `MuxedAddress` recipient and `transfer_from` an `Address` recipient. When the interface passes and no constructor arguments are declared, the inspector attempts host registration and calls `decimals`, `name`, `symbol`, `balance`, and `allowance`. [WASM inspector](../src/wasm_loader.rs)
+The inspector validates the WASM module, decodes `contractspecv0` XDR, checks the input and output types and arity of all ten SEP-41 declarations, and checks for the required function exports and their core WASM ABI in the updated inspector. `transfer` declares a `MuxedAddress` recipient and `transfer_from` an `Address` recipient. When the interface passes and no constructor arguments are declared, the inspector attempts host registration and calls `decimals`, `name`, `symbol`, `balance`, and `allowance`. [WASM inspector](../src/wasm_loader.rs)
 
 The hosted run inspected the 4,959-byte repository fixture with SHA-256 `8ed2758c44dcb98879b0264ee7af1e162484f44d27bb70f70c3fbf3aa9db0955`. It reported `INTERFACE_VALID` after successful registration and all five reads. The reads returned decimals 7, strings for name and symbol, and zero for balance and allowance. This verdict covers the interface and sampled reads. Stateful transfers, allowances, authorization and events on that WASM are outside the inspection.
 

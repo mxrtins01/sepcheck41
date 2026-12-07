@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use soroban_sdk::{
-    xdr::{ContractEvent, ContractEventBody, ContractId, Int128Parts, ScAddress, ScVal},
+    xdr::{
+        ContractEvent, ContractEventBody, ContractEventType, ContractId, Int128Parts, ScAddress,
+        ScVal,
+    },
     Address, Env, IntoVal, TryFromVal, Val,
 };
 
@@ -51,9 +54,10 @@ fn require_unique_event(
         .filter(|event| {
             let ContractEventBody::V0(body) = &event.body;
             let topics = body.topics.as_slice();
-            topics
-                .first()
-                .is_some_and(|topic| scval_is_symbol(topic, name))
+            event.type_ == ContractEventType::Contract
+                && topics
+                    .first()
+                    .is_some_and(|topic| scval_is_symbol(topic, name))
                 && topics
                     .iter()
                     .skip(1)
@@ -135,7 +139,9 @@ pub fn contract_events_for(
     };
     events
         .iter()
-        .filter(|e| e.contract_id.as_ref() == Some(&target_hash))
+        .filter(|e| {
+            e.type_ == ContractEventType::Contract && e.contract_id.as_ref() == Some(&target_hash)
+        })
         .cloned()
         .collect()
 }
@@ -159,7 +165,10 @@ pub fn validate_approve_event(
     require_unique_event(events, "approve", &[&expected_from, &expected_spender])?;
 
     let mut diagnostics = Vec::new();
-    for event in events {
+    for event in events
+        .iter()
+        .filter(|event| event.type_ == ContractEventType::Contract)
+    {
         let ContractEventBody::V0(v0) = &event.body;
         let topics = v0.topics.as_slice();
         if topics.len() < 3 || !scval_is_symbol(&topics[0], "approve") {
@@ -257,7 +266,10 @@ pub fn validate_transfer_event(
     require_unique_event(events, "transfer", &[&expected_from, &expected_to])?;
 
     let mut diagnostics = Vec::new();
-    for event in events {
+    for event in events
+        .iter()
+        .filter(|event| event.type_ == ContractEventType::Contract)
+    {
         let ContractEventBody::V0(v0) = &event.body;
         let topics = v0.topics.as_slice();
         if topics.len() < 3 || !scval_is_symbol(&topics[0], "transfer") {
@@ -398,7 +410,10 @@ pub fn validate_clawback_event(
     from: &Address,
     expected_amount: i128,
 ) -> Result<ParsedSep41Event, EventError> {
-    for event in events {
+    for event in events
+        .iter()
+        .filter(|event| event.type_ == ContractEventType::Contract)
+    {
         let ContractEventBody::V0(v0) = &event.body;
         if let Some(first) = v0.topics.as_slice().first() {
             if scval_is_symbol(first, "burn") || scval_is_symbol(first, "transfer") {
@@ -431,7 +446,10 @@ fn validate_single_address_amount_event(
     require_unique_event(events, topic_name, &[&expected_addr])?;
     let mut diagnostics = Vec::new();
 
-    for event in events {
+    for event in events
+        .iter()
+        .filter(|event| event.type_ == ContractEventType::Contract)
+    {
         let ContractEventBody::V0(v0) = &event.body;
         let topics = v0.topics.as_slice();
         if topics.len() < 2 || !scval_is_symbol(&topics[0], topic_name) {
@@ -548,6 +566,26 @@ mod tests {
     }
 
     #[test]
+    fn target_filter_excludes_other_contracts_and_system_events() {
+        let env = Env::default();
+        let from = Address::generate(&env);
+        let to = Address::generate(&env);
+        let target = Address::generate(&env);
+        let mut event = transfer_event(&env, &from, &to, None);
+        event.contract_id = address_to_contract_id(&env, &target);
+        let mut other = event.clone();
+        other.contract_id = address_to_contract_id(&env, &to);
+        let mut system = event.clone();
+        system.type_ = ContractEventType::System;
+        assert!(matches!(
+            validate_transfer_event(&env, std::slice::from_ref(&system), &from, &to, 42, None),
+            Err(EventError::Invalid(_))
+        ));
+        let observed = contract_events_for(&env, &[other, system, event.clone()], &target);
+        assert_eq!(observed, [event]);
+    }
+
+    #[test]
     fn ordinary_transfer_accepts_only_absent_or_void_muxed_id() {
         let env = Env::default();
         let from = Address::generate(&env);
@@ -618,6 +656,7 @@ mod tests {
         };
         let check = |data, topics: Vec<ScVal>| {
             let event = ContractEvent {
+                type_: ContractEventType::Contract,
                 body: ContractEventBody::V0(ContractEventV0 {
                     data,
                     topics: topics.try_into().unwrap(),
