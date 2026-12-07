@@ -283,8 +283,8 @@ fn validate_setup(
     #[allow(deprecated)]
     let protocol = env.ledger().protocol_version();
     let ledger = env.ledger().sequence();
-    if protocol != 29 || !(1..=u32::MAX - 76).contains(&ledger) {
-        return Err(format!("setup: need protocol 29 and room to advance from ledger {ledger}; got protocol {protocol}"));
+    if protocol < 29 || !(1..=u32::MAX - 76).contains(&ledger) {
+        return Err(format!("setup: need protocol >= 29 and room to advance from ledger {ledger}; got protocol {protocol}"));
     }
     if alice == bob || alice == spender || bob == spender {
         return Err("setup: owner, recipient and spender must be distinct".into());

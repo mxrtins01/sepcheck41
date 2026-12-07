@@ -418,3 +418,33 @@ fn panic_style_sep41_token_passes_behavioral_and_auth_suites() {
         auth.failed_checks()
     );
 }
+
+#[test]
+fn behavioral_suite_without_mock_all_auths_fails_closed() {
+    use sepcheck41::{OverallVerdict, ReferenceSep41Token, ReferenceSep41TokenClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger as _},
+        Address, Env,
+    };
+
+    let env = Env::default();
+    env.ledger().with_mut(|l| l.sequence_number = 1000);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+    let spender = Address::generate(&env);
+    let id = env.register(ReferenceSep41Token, ());
+    ReferenceSep41TokenClient::new(&env, &id).mint(&alice, &1_000);
+
+    // Deliberately omit env.mock_all_auths(): positive checks must fail and verdict must be BehaviorFail
+    let report = SorobanHostRunner::run_behavioral_suite(
+        &env,
+        "UnmockedReferenceToken",
+        &id,
+        &alice,
+        &bob,
+        &spender,
+    );
+    assert_eq!(report.verdict, OverallVerdict::BehaviorFail);
+    assert!(!report.all_passed());
+    assert!(report.failed_checks().len() >= 10);
+}

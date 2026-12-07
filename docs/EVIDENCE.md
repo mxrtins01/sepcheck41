@@ -1,10 +1,10 @@
 # Verification evidence
 
-## Published revision and hosted results
+## Published revisions and hosted results
 
-GitHub Actions run `47734013002` succeeded on `main` with source and execution SHA `e8825679ebb1a599934bccefb5ad982210d4ec74`. The job log records 56 Rust tests passed, zero failures and zero ignored tests. The hosted job ran the six stages defined at that revision on Ubuntu 26.04 x86_64, image `20261129.15.1`. That older script checked the negative parity exit status. The hosted report contains the parity result, but the job did not independently decode the standalone negative output. [Source](https://github.com/mxrtins01/sepcheck41/tree/e8825679ebb1a599934bccefb5ad982210d4ec74) · [Hosted job](https://github.com/mxrtins01/sepcheck41/actions/runs/47734013002/job/146349700578)
+GitHub Actions run [`47792120331`](https://github.com/mxrtins01/sepcheck41/actions/runs/47792120331) (job [`146536690953`](https://github.com/mxrtins01/sepcheck41/actions/runs/47792120331/job/146536690953)) succeeded on `main` at exact SHA `9d10724087818017e7ff8cb90d91618adcc96db5` (Protocol 29 baseline, 63 Rust tests passed: 43 live Soroban host/CLI/WASM/parity/event tests + 20 legacy pure-Rust model tests, zero failures, zero ignored). It executed `scripts/verify-all.sh` including independent Python report verification (`scripts/check-flagship-reports.py`), recorded exact toolchain versions and checksums, and uploaded artifact [`16048480355`](https://github.com/mxrtins01/sepcheck41/actions/runs/47792120331/artifacts/16048480355) (`sha256:b924c12f24ed698ded28843508aa1b6e09d3803da22efcc6cb296282c601c0ae`, expires `2027-01-06T09:42:12Z`). All five JSON and WASM outputs in that hosted Ubuntu artifact were byte-identical to a local Fedora 43 clean-checkout replay. [Published revision `9d10724`](https://github.com/mxrtins01/sepcheck41/tree/9d10724087818017e7ff8cb90d91618adcc96db5)
 
-Artifact `16022514972` was downloadable on 2026-12-07 and expires on 2027-01-06 at 02:13:36 UTC. The downloaded ZIP SHA-256 matched the API digest `3cecb711a171c4babb6986c936adbfdfa9b51187b7aea1ed9ebf3200a2fb1624`. The repository has copies of the three members for retention after the Actions artifact expires. Their provenance applies to the SHA above. [Artifact](https://github.com/mxrtins01/sepcheck41/actions/runs/47734013002/artifacts/16022514972) · [Member checksums](evidence/e882567/SHA256SUMS)
+Earlier historical baseline: GitHub Actions run `47734013002` succeeded on `main` with source and execution SHA `e8825679ebb1a599934bccefb5ad982210d4ec74` (56 Rust tests passed). Artifact `16022514972` (ZIP SHA-256 `3cecb711a171c4babb6986c936adbfdfa9b51187b7aea1ed9ebf3200a2fb1624`, expires `2027-01-06T02:13:36Z`) has durable copies retained under `docs/evidence/e882567/`. [Historical source](https://github.com/mxrtins01/sepcheck41/tree/e8825679ebb1a599934bccefb5ad982210d4ec74) · [Hosted job](https://github.com/mxrtins01/sepcheck41/actions/runs/47734013002/job/146349700578) · [Member checksums](evidence/e882567/SHA256SUMS)
 
 | Artifact member | Observed result |
 | --- | --- |
@@ -25,7 +25,7 @@ git checkout --detach e8825679ebb1a599934bccefb5ad982210d4ec74
 bash scripts/verify-all.sh
 ```
 
-The updated workflow is pending hosted verification. From the updated checkout, `bash scripts/verify-all.sh ./target/evidence` runs formatting, locked Clippy and tests, builds the reference WASM into a fresh output directory, and executes the actual CLI binary. It validates the independent positive and expected-negative parity reports, ties the inspector report to the binary hash, and checks the exact SARIF rule. The optional directory retains the verified reports and binary. [Verification script](../scripts/verify-all.sh) · [Independent report checks](../scripts/check-flagship-reports.py)
+From any checkout of `main`, `bash scripts/verify-all.sh ./target/evidence` runs formatting, locked Clippy and Rust tests (44 live Soroban host/CLI/WASM/parity/event tests + 20 legacy pure-Rust model tests on Protocol 30), builds the reference WASM into a fresh output directory, executes the compiled CLI binary, validates the positive and expected-negative parity reports, ties the inspector report to the binary hash, and checks the exact SARIF rule. The optional directory retains the verified reports and binary. [Verification script](../scripts/verify-all.sh) · [Independent report checks](../scripts/check-flagship-reports.py)
 
 ## Behavioral host verification
 

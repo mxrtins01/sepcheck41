@@ -13,8 +13,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 thiserror = "2.0"
-soroban-sdk = { version = "=29.0.1", features = ["testutils"] }
-wasmparser = "=0.116.1"
+soroban-sdk = { version = "30.0.0", features = ["testutils"] }
+wasmparser = "0.116.1"
 
 [dev-dependencies]
 tempfile = "3"

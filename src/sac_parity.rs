@@ -259,14 +259,14 @@ impl SacParityRunner {
         #[allow(deprecated)]
         let protocol = env.ledger().protocol_version();
         let ledger = env.ledger().sequence();
-        if protocol != 29 || !(1..=u32::MAX - 21).contains(&ledger) {
+        if protocol < 29 || !(1..=u32::MAX - 21).contains(&ledger) {
             return SacParityMatrix {
                 custom_target: custom_target.to_string(),
                 entries: vec![SacParityEntry::evaluate(
                     "setup",
                     ParityExecutionOutcome::Succeeded,
                     ParityExecutionOutcome::ExecutionError(format!(
-                        "setup: need protocol 29 and room to advance from ledger {ledger}; got protocol {protocol}"
+                        "setup: need protocol >= 29 and room to advance from ledger {ledger}; got protocol {protocol}"
                     )),
                     ParityExpectation::MustMatchBothSucceed,
                     "caller parity preconditions not satisfied",

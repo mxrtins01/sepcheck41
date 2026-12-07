@@ -4,7 +4,7 @@ sepcheck41 gives Rust developers a regression test for a Soroban fungible token.
 
 ## Run the flagship
 
-With Rust 1.95.0, Stellar CLI 28.1.0, Python 3.9+ and the `wasm32v1-none` target installed, run the full verification on local Protocol 29. [Toolchain setup](docs/REPRODUCIBILITY.md)
+With Rust 1.95.0, Stellar CLI 28.1.0, Python 3.9+ and the `wasm32v1-none` target installed, run the full verification on local Protocol 30 (`soroban-sdk 30.0.0`). [Toolchain setup](docs/REPRODUCIBILITY.md)
 
 ```bash
 bash scripts/verify-all.sh ./target/evidence

@@ -15,4 +15,4 @@ The script runs locked Clippy and Rust tests from a temporary source copy. It bu
 python3 scripts/check-flagship-reports.py target/evidence target/evidence/reference_token_wasm.wasm
 ```
 
-The test SDK and host are pinned to 29.0.1. Behavioral and authorization runs check for Protocol 29 and use fresh local fixtures starting at ledger 1000. SAC parity starts at ledger 500. Stellar CLI reports Stellar XDR 28.0.0. Protocol 30 runtime compatibility remains unverified. [Historical hosted replay](EVIDENCE.md#reproduce-the-evidence)
+The host runner locks `soroban-sdk 30.0.0`, `soroban-env-host 30.0.1`, and `stellar-xdr 30.0.0` (Protocol 30) in `Cargo.lock`. Behavioral and authorization runs accept `protocol >= 29` and use fresh local fixtures starting at ledger 1000. SAC parity starts at ledger 500. The `fixtures/reference_token_wasm` crate remains locked to `soroban-sdk 29.0.1` for `stellar-cli 28.1.0` reproducibility and is registered and probed on the Protocol 30 host. [Historical hosted replay](EVIDENCE.md#reproduce-the-evidence)

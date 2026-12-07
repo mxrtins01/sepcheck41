@@ -2,7 +2,7 @@
 
 ## Overview
 
-`sepcheck41` is a Soroban SEP-41 behavioral conformance, authorization-enforcement, external WASM inspection, and Stellar Asset Contract (SAC) parity harness built directly on `soroban-sdk` (`29.0.1`).
+`sepcheck41` is a Soroban SEP-41 behavioral conformance, authorization-enforcement, external WASM inspection, and Stellar Asset Contract (SAC) parity harness built directly on `soroban-sdk` (`30.0.0`, Protocol 30).
 
 ```mermaid
 flowchart LR

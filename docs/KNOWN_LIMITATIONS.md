@@ -2,7 +2,7 @@
 
 ## Host and provisioning
 
-The Rust runner targets SDK and host 29.0.1 on local Protocol 29. The scripts use Rust 1.95.0, Stellar CLI 28.1.0 and Stellar XDR 28.0.0. Protocol 30, live RPC, transaction execution and mainnet compatibility are outside the evidence. [Reproduction](REPRODUCIBILITY.md)
+The Rust runner targets `soroban-sdk 30.0.0` and `soroban-env-host 30.0.1` on local Protocol 30 (and accepts `protocol >= 29` environments). The reference WASM fixture is built with Rust 1.95.0 and Stellar CLI 28.1.0 (`soroban-sdk 29.0.1`) and executed on the Protocol 30 host. Live RPC, transaction execution and mainnet compatibility are outside the evidence. [Reproduction](REPRODUCIBILITY.md)
 
 A caller supplies the token, typed constructor or initialization calls, funding, distinct test actors, and the starting ledger. The behavioral suite advances the ledger and mutates the supplied environment. Use fresh environments for behavior and authorization. The checks assume unpaused actors who can transfer, approve and burn over the sampled amounts. [Rust setup](CLI_GUIDE.md#use-the-rust-runner-with-your-integration-tests)
 
