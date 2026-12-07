@@ -314,6 +314,11 @@ pub fn validate_transfer_event(
                         ));
                         continue;
                     }
+                } else if has_muxed {
+                    diagnostics.push(
+                        "ordinary transfer map must omit to_muxed_id or set it to void".into(),
+                    );
+                    continue;
                 }
                 return Ok(ParsedSep41Event {
                     kind: Sep41EventKind::Transfer,
@@ -505,8 +510,93 @@ mod tests {
     use soroban_sdk::{
         testutils::{Address as _, Events},
         token::StellarAssetClient,
+        xdr::{ContractEventType, ContractEventV0, ScMapEntry, ScString, ScSymbol},
         Env,
     };
+
+    fn transfer_event(
+        env: &Env,
+        from: &Address,
+        to: &Address,
+        muxed_id: Option<ScVal>,
+    ) -> ContractEvent {
+        let symbol = |name: &str| ScVal::Symbol(ScSymbol(name.try_into().unwrap()));
+        let mut entries = vec![ScMapEntry {
+            key: symbol("amount"),
+            val: ScVal::I128(Int128Parts { hi: 0, lo: 42 }),
+        }];
+        if let Some(val) = muxed_id {
+            entries.push(ScMapEntry {
+                key: symbol("to_muxed_id"),
+                val,
+            });
+        }
+        ContractEvent {
+            type_: ContractEventType::Contract,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![
+                    symbol("transfer"),
+                    address_to_scval(env, from),
+                    address_to_scval(env, to),
+                ]
+                .try_into()
+                .unwrap(),
+                data: ScVal::Map(Some(entries.try_into().unwrap())),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ordinary_transfer_accepts_only_absent_or_void_muxed_id() {
+        let env = Env::default();
+        let from = Address::generate(&env);
+        let to = Address::generate(&env);
+        let validate = |id| {
+            let event = transfer_event(&env, &from, &to, id);
+            validate_transfer_event(&env, &[event], &from, &to, 42, None)
+        };
+
+        for id in [None, Some(ScVal::Void)] {
+            let parsed = validate(id).expect("ordinary transfer without a muxed ID must pass");
+            assert!(!parsed.has_muxed_id);
+            assert_eq!(parsed.muxed_id_u64, None);
+        }
+        for id in [
+            ScVal::U64(0),
+            ScVal::String(ScString("memo".try_into().unwrap())),
+            ScVal::Bytes(vec![0u8; 32].try_into().unwrap()),
+        ] {
+            let result = validate(Some(id.clone()));
+            assert!(
+                matches!(result, Err(EventError::Invalid(_))),
+                "unexpected muxed ID {id:?} must make the event invalid: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn muxed_transfer_requires_the_expected_id() {
+        let env = Env::default();
+        let from = Address::generate(&env);
+        let to = Address::generate(&env);
+        let validate = |id| {
+            let event = transfer_event(&env, &from, &to, id);
+            validate_transfer_event(&env, &[event], &from, &to, 42, Some(7))
+        };
+
+        let parsed = validate(Some(ScVal::U64(7))).expect("matching muxed ID must pass");
+        assert!(parsed.has_muxed_id);
+        assert_eq!(parsed.muxed_id_u64, Some(7));
+
+        for id in [Some(ScVal::U64(8)), None, Some(ScVal::Void)] {
+            let result = validate(id.clone());
+            assert!(
+                matches!(result, Err(EventError::Invalid(_))),
+                "absent or mismatched muxed ID {id:?} must make the event invalid: {result:?}"
+            );
+        }
+    }
 
     #[test]
     fn approve_data_and_topics_are_checked_independently() {
