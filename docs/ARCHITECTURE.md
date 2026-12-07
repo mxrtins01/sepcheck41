@@ -22,20 +22,20 @@ flowchart LR
 
 - **`src/host_runner.rs`**:
   - `run_behavioral_suite` / `run_behavioral_suite_with_muxed`: executes 16 live Soroban host checks covering transfers, zero/self transfers, `approve` overwrites and past-ledger rejections, `transfer_from`, exact expiration-ledger boundaries, `burn`, `burn_from`, negative amounts, insufficient balances/allowances, state preservation on failure, metadata, and `MuxedAddress` transfers.
-  - `run_auth_enforcement_suite`: executes 5 genuine authorization-enforcement checks **without** `env.mock_all_auths()`, verifying that missing authorization and wrong signers fail while exact required signers succeed.
+  - `run_auth_enforcement_suite`: checks 5 operations for missing, wrong and correct authorization. It uses targeted `MockAuth` entries without blanket `env.mock_all_auths()` and verifies sampled state after rejection.
   - Outputs explicit `CheckStatus` (`PASS`, `FAIL`, `UNSUPPORTED`, `INCONCLUSIVE`, `EXECUTION_ERROR`) and `OverallVerdict` (`BEHAVIOR_PASS`, `BEHAVIOR_FAIL`, `PARTIAL_VERIFICATION`, `INCONCLUSIVE`, `EXECUTION_ERROR`), plus JSON, Markdown, and SARIF v2.1.0 exporters.
 - **`src/sep41_events.rs`**:
   - Decodes live host `xdr::ContractEvent` records emitted by the target contract and validates SEP-41 v0.5.2 topics and payloads for `approve`, `transfer`, `burn`, `mint`, and `clawback` across **both** single-value/vec and map event data formats (including `to_muxed_id` and additional topics/map keys).
   - Enforces the SEP-41 v0.4.1+ rule that `clawback` must not emit a concurrent `burn` or `transfer` event.
 - **`src/fixture_tokens.rs`**:
-  - Two conformant reference tokens (`ReferenceSep41Token` emitting single-value/vec events; `MapEventsReferenceToken` emitting map events).
-  - Eight negative-control contracts (`DefectiveSep41Token`, `MissingEventsToken`, `WrongEventPayloadToken`, `MissingAuthToken`, `NegativeAmountToken`, `WrongBalanceMutationToken`, `WrongAllowanceMutationToken`, `AcceptsPastApproveToken`), each changes one fixture behavior. Several checks can exercise the same behavior. The flagship compares the complete failed requirement set for each control.
+  - Two reference tokens pass the 16 reported behavioral checks. `ReferenceSep41Token` uses single-value/vector events where applicable and `MapEventsReferenceToken` uses map events.
+  - Seven behavioral mutants and the separate `MissingAuthToken` authorization mutant each change one fixture behavior. The flagship checks each mutant's requirement IDs against its reference report and compares its `FAIL` IDs with the expected set. [Expected failure sets](EVIDENCE.md#negative-controls)
 - **`src/sac_parity.rs`**:
   - Deploys both a real `StellarAssetContract` v2 (`AUTH_REVOCABLE` + `AUTH_CLAWBACK_ENABLED`) and a custom SEP-41 token in the same `Env`.
-  - Preserves raw execution outcomes (`ParityExecutionOutcome`) and classifies every scenario into `MATCH`, `EXPECTED_DIVERGENCE`, `UNEXPECTED_DIVERGENCE`, `INCOMPLETE`, or `EXECUTION_ERROR`.
-  - Exits non-zero (`1`) whenever an unexpected divergence, missing result, or execution error occurs.
+  - Records each side's evaluated outcome (`ParityExecutionOutcome`) and classifies the reported scenarios as `MATCH`, `EXPECTED_DIVERGENCE`, `UNEXPECTED_DIVERGENCE`, `INCOMPLETE`, or `EXECUTION_ERROR`.
+  - The standalone `parity` command exits `1` for an empty matrix or any entry outside `MATCH` and `EXPECTED_DIVERGENCE`. The integration test checks that the reference matrix contains all four named scenarios. [Parity tests](../tests/sac_parity_test.rs)
 - **`src/wasm_loader.rs`**:
-  - Computes SHA-256 artifact hashes, parses WASM headers/sections, decodes `contractspecv0` XDR function signatures (by type and arity, avoiding fragile parameter-name matching), verifies all 10 required SEP-41 exports, attempts live Soroban host registration, and runs 5 read-only probes (`decimals`, `name`, `symbol`, `balance`, `allowance`).
+  - Computes SHA-256 hashes, validates the WASM module, checks ten SEP-41 XDR declarations by type and arity, and checks required exported names. When the static checks pass and no constructor inputs are declared, it attempts host registration and five read-only probes (`decimals`, `name`, `symbol`, `balance`, `allowance`).
   - Emits explicit verdicts (`INTERFACE_VALID`, `INTERFACE_INVALID`, `PARTIAL_VERIFICATION`, `INCONCLUSIVE`, `EXECUTION_ERROR`).
 - **`src/main.rs`**:
   - Subcommands: `verify`, `sac`, `auth`, `compare`, `parity`, `wasm`.

@@ -2,16 +2,26 @@
 
 The following artifacts were built without source changes at revision [122209bad50fef4da5fef87187ad01b24509eb82](https://github.com/OpenZeppelin/stellar-contracts/tree/122209bad50fef4da5fef87187ad01b24509eb82). The build used Rust 1.95.0, Stellar CLI 28.1.0, the upstream lockfile and target `wasm32v1-none`. The base-token example wraps the older fungible `Base` implementation with upgrade and access-control functions. The pausable and allowlist examples exercise the newer upstream extension APIs.
 
-From the upstream checkout, build each example below:
+Clone the pinned revision into a temporary directory. Set `RUSTUP_TOOLCHAIN=1.95.0` for the upstream builds to select the tested Rust version. Keep `OZ_ARTIFACTS` available for the inspection and pausable replay.
 
 ```bash
-stellar contract build --locked --manifest-path examples/upgradeable/v1/Cargo.toml --out-dir /absolute/path/to/artifacts
-stellar contract build --locked --manifest-path examples/fungible-pausable/Cargo.toml --out-dir /absolute/path/to/artifacts
-stellar contract build --locked --manifest-path examples/fungible-allowlist/Cargo.toml --out-dir /absolute/path/to/artifacts
-stellar contract build --locked --manifest-path examples/fungible-capped/Cargo.toml --out-dir /absolute/path/to/artifacts
+OZ_SOURCE=$(mktemp -d)
+OZ_ARTIFACTS=$(mktemp -d)
+git clone https://github.com/OpenZeppelin/stellar-contracts.git "$OZ_SOURCE"
+git -C "$OZ_SOURCE" checkout --detach 122209bad50fef4da5fef87187ad01b24509eb82
+
+(
+  set -e
+  cd "$OZ_SOURCE"
+  export RUSTUP_TOOLCHAIN=1.95.0
+  for example in upgradeable/v1 fungible-pausable fungible-allowlist fungible-capped; do
+    stellar contract build --locked --manifest-path "examples/$example/Cargo.toml" --out-dir "$OZ_ARTIFACTS"
+  done
+)
+sha256sum "$OZ_ARTIFACTS"/*.wasm
 ```
 
-From the sepcheck41 checkout, run `cargo run --locked -- wasm /absolute/path/to/artifacts/<file>.wasm --format json` once per artifact. Each inspection returned exit 1 with the verdict shown.
+From the sepcheck41 checkout at the [evidenced revision](EVIDENCE.md#published-revision-and-hosted-results), run `cargo run --locked -- wasm "$OZ_ARTIFACTS/fungible_pausable_example.wasm" --format json`. Repeat with each filename below. Each inspection returned exit `1` with the verdict shown.
 
 | Artifact | SHA-256 | Verdict and reason |
 | --- | --- | --- |
@@ -20,4 +30,74 @@ From the sepcheck41 checkout, run `cargo run --locked -- wasm /absolute/path/to/
 | `fungible_allowlist_example.wasm` | `e5c977fc5b6a450de0fd3d8424441687fd0be9700ff5f08158633e4fa2d6b4df` | `INCONCLUSIVE`. All ten signatures and exports present. Requires `(String, String, Address, Address, I128)` constructor inputs. |
 | `fungible_capped_example.wasm` | `ebb031b1c769c8c45b8a9c935c96f2325014400387770ff952fd809e1e3023b5` | `INTERFACE_INVALID`. Missing `burn` and `burn_from` signatures and exports. |
 
-Registration and live probes were skipped for these artifacts. This comparison exercises static inspection of third-party compiled WASM. External stateful behavior and developer feedback remain open evidence.
+The CLI skipped registration and live probes for all four artifacts. These verdicts cover static inspection only. The capped artifact shows that the interface gate detects missing methods. It supplies no positive behavioral evidence.
+
+## Local stateful experiment on the pausable example
+
+The unmodified `fungible_pausable_example.wasm` with the hash above passed all 16 behavioral and all five authorization checks on local protocol 29. This experiment called the existing `SorobanHostRunner` against the compiled bytecode. It supplied the four constructor arguments explicitly, including an initial supply of 1,000 units for the test owner. It ran each suite in a fresh host and used blanket mock authorization only in the behavioral run.
+
+The result covers one binary in its initial unpaused state and the listed SEP-41 cases. Pause administration, other external binaries and full SEP-41 compliance remain outside the experiment. The stock `wasm` command still reports `INCONCLUSIVE` for this binary. The hosted flagship run did not include the experiment. [Host checks](SEP41_COVERAGE.md)
+
+To reproduce, first build the pausable example above. From the sepcheck41 checkout, create a temporary copy of the exact verifier revision. Save the Rust snippet below as `examples/oz_pausable.rs` in that copy.
+
+```bash
+HOST_COPY=$(mktemp -d)
+git archive 1834e5ceb0f16c6a3a4abb51dfbbf42a63661802 | tar -x -C "$HOST_COPY"
+cd "$HOST_COPY"
+```
+
+```rust
+use sepcheck41::SorobanHostRunner;
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    Address, Env, String,
+};
+
+fn main() {
+    let wasm = std::fs::read(std::env::args_os().nth(1).expect("WASM path")).unwrap();
+    let label = "OpenZeppelin fungible-pausable";
+    let mut reports = Vec::new();
+    for behavior in [true, false] {
+        let env = Env::default();
+        env.ledger().with_mut(|ledger| ledger.sequence_number = 1000);
+        let owner = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let spender = Address::generate(&env);
+        let token = env.register(
+            wasm.as_slice(),
+            (
+                String::from_str(&env, "Pausable"),
+                String::from_str(&env, "PAUSE"),
+                &owner,
+                1_000i128,
+            ),
+        );
+        let report = if behavior {
+            env.mock_all_auths();
+            SorobanHostRunner::run_behavioral_suite(
+                &env, label, &token, &owner, &recipient, &spender,
+            )
+        } else {
+            SorobanHostRunner::run_auth_enforcement_suite(
+                &env, label, &token, &owner, &recipient, &spender,
+            )
+        };
+        reports.push(report);
+    }
+    println!("{}", serde_json::to_string_pretty(&reports).unwrap());
+    std::process::exit(i32::from(reports.iter().any(|report| !report.all_passed())));
+}
+```
+
+```bash
+PAUSABLE_WASM="$OZ_ARTIFACTS/fungible_pausable_example.wasm"
+PAUSABLE_SHA=cd51164ddfaa45aa57ae483603722ecb593f8f4127c4df3ff21fd2da3fe6202e
+printf '%s  %s\n' "$PAUSABLE_SHA" "$PAUSABLE_WASM" | sha256sum -c - &&
+  cargo run -q --locked --example oz_pausable -- "$PAUSABLE_WASM" > oz-pausable-stateful.json &&
+  jq -e '
+    map([.suite_kind, (.checks | length)]) == [["behavioral", 16], ["auth-enforcement", 5]]
+    and all(.[]; .verdict == "BEHAVIOR_PASS" and all(.checks[]; .status == "PASS" and .passed))
+  ' oz-pausable-stateful.json
+```
+
+The checksum must match before execution. Expect exit `0` and `true` from the JSON assertion.

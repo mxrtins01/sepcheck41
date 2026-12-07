@@ -1,38 +1,33 @@
 # sepcheck41
 
-**SEP-41 Soroban Token Behavioral Conformance, Authorization Enforcement, External WASM Inspector, and SAC Parity Suite.**
+**An independent behavioral SEP-41 conformance verification suite for Soroban token implementations.**
 
 ## The Developer Problem
 
-Stellar's [SEP-0041](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md) defines the standard token interface on Soroban (`allowance`, `approve`, `balance`, `transfer`, `transfer_from`, `burn`, `burn_from`, `decimals`, `name`, `symbol`). Existing static validators (such as Stellar `wallet-backend`'s `wasmspec.Match`) check whether function signatures exist in `contractspecv0`, but **interface presence does not prove behavioral conformance**. Subtle bugs in allowance expiration boundaries (`live_until_ledger`), missing or malformed SEP-41 events (single-value/vec vs. map payloads), missing `require_auth()` checks, negative-amount handling, or Stellar Asset Contract (SAC) trustline/clawback divergences silently break wallets, indexers, and DeFi protocols.
+A Soroban token can expose every required function and still let a spender use an expired allowance, omit the event an indexer expects, or accept a call without the required authorization. `sepcheck41` exercises these cases and compares selected outcomes with the Stellar Asset Contract (SAC). [SEP-0041 token interface](https://github.com/stellar/stellar-protocol/blob/4db3e802b2929c865a27bd43f2544c979150137d/ecosystem/sep-0041.md)
 
-**Who uses `sepcheck41`:** Stellar/Soroban smart-contract developers implementing, auditing, or integrating SEP-41 tokens and SAC-compatible DeFi protocols.
+## Verification coverage
 
-## What `sepcheck41` Verifies (and What It Does Not)
+- `sac`, `compare` and `verify` run 16 deterministic behavioral checks per target in a real local Soroban host. They cover transfers, allowance accounting and expiry, burns, metadata, rejection cases and emitted XDR events in single-value/vector and map formats.
+- `auth` and `verify` run five separate authorization checks without blanket mock authorization. Missing and wrong signers must fail without changing sampled state. The exact required owner or spender must succeed with targeted `MockAuth`.
+- `verify` requires exact failure sets for seven behavioral mutants and the separate `MissingAuthToken` authorization mutant. It exports machine-readable JSON. `compare` exports SARIF for the deliberate allowance-expiry defect.
+- `parity` compares four SAC v2 and custom-token outcomes. Standard transfers and allowance expiry match. Deauthorization and issuer clawback exhibit the expected SAC differences.
+- `wasm` validates the module, ten SEP-41 XDR declarations and required export names. Where the interface passes and deployment needs no constructor arguments, it attempts local registration and five read probes. `INTERFACE_VALID` covers those checks only.
 
-### Verified
-- **16-Check Live Soroban Host Behavioral Suite (`sac`, `compare`, `verify`):** Executes real invocations inside `soroban-sdk 29.0.1` verifying transfers, zero/self transfers, `approve` overwrites and past-ledger rejections, `transfer_from`, exact `live_until_ledger` expiration boundaries, `burn`, `burn_from`, negative-amount and over-balance rejections, state preservation on failure, metadata, `MuxedAddress` transfers, and **actual XDR event validation** for both SEP-41 v0.5.2 event formats (single-value/vec and map).
-- **5-Check Genuine Authorization Enforcement (`auth`):** Runs **without** `env.mock_all_auths()`, verifying that missing authorization and wrong signers are rejected on `transfer`, `approve`, `transfer_from`, `burn`, and `burn_from`, while exact required signers succeed.
-- **Seven Behavioral Negative Controls and One Authorization Control (`verify`):** Checks exact failure sets for missing events, wrong event payloads, expired-allowance acceptance, missing `require_auth`, negative amounts, wrong balance mutations, wrong allowance mutations, and past-ledger `approve` acceptance.
-- **Dual-Execution SAC v2 vs. Custom Token Parity (`parity`):** Runs identical scenarios on both `StellarAssetContract-v2` and a custom SEP-41 contract, preserving raw outcomes, distinguishing documented SAC divergences (`deauthorized_trustline_transfer`, `issuer_clawback`) from unexpected violations, and exiting `1` on unexpected divergence (`parity --defective`).
-- **External `.wasm` Interface & Read-Probe Inspection (`wasm`):** Computes SHA-256 hashes, decodes `contractspecv0` XDR function signatures (by type and arity, avoiding parameter-name false positives), verifies all 10 SEP-41 exports, registers in the Soroban host, and runs 5 live read probes with explicit verdicts (`INTERFACE_VALID`, `INTERFACE_INVALID`, `PARTIAL_VERIFICATION`, `INCONCLUSIVE`, `EXECUTION_ERROR`).
-
-### Explicitly Not Verified
-- `sepcheck41 wasm` does **not** claim full stateful behavioral conformance for arbitrary external `.wasm` binaries that require custom `__constructor` arguments or custom mint functions (those are honestly classified as `INCONCLUSIVE` or `PARTIAL_VERIFICATION`, never as `BEHAVIOR_PASS`).
-- Custom smart-account `__check_auth` signatures and live RPC network queries are out of scope. See [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
+The CLI's WASM inspection leaves third-party stateful behavior unevaluated. Custom smart-account signatures, live RPC and untested SEP-41 cases are outside the suite's scope. [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 ## Quick Start & Flagship Demonstration
 
-The verification script uses Rust 1.95.0, Stellar CLI 28.1.0, and the `wasm32v1-none` target. See [the reproducibility guide](docs/REPRODUCIBILITY.md) for setup.
+The tested baseline is Rust and Cargo 1.95.0, Soroban SDK and host 29.0.1, Stellar CLI 28.1.0, Stellar XDR 28.0.0, and local protocol 29. Install the `wasm32v1-none` target for the reference build. [Reproducibility guide](docs/REPRODUCIBILITY.md)
 
 ```bash
 # 1. Run the single-command flagship verification experiment (formatting, Clippy, tests, real WASM build, verify, SARIF, negative parity exit check)
-./scripts/verify-all.sh
+bash scripts/verify-all.sh
 
 # 2. Run the flagship CLI directly
 cargo run --locked -- verify --format markdown
 
-# 3. Inspect a compiled external .wasm token
+# 3. Inspect the compiled reference token
 cargo run --locked -- wasm fixtures/reference_token_wasm/target/wasm32v1-none/release/reference_token_wasm.wasm --format json
 ```
 
@@ -63,8 +58,8 @@ cargo run -q --locked -- parity --defective --format markdown
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design and module responsibilities
 - [docs/SEP41_COVERAGE.md](docs/SEP41_COVERAGE.md) — Requirement-to-test mapping for SEP-0041 v0.5.2
 - [docs/CLI_GUIDE.md](docs/CLI_GUIDE.md) — Complete CLI reference and exit codes
-- [docs/EVIDENCE.md](docs/EVIDENCE.md) — Reproducible command log, exit codes, and SHA-256 artifact hashes
-- [docs/EXTERNAL_VALIDATION.md](docs/EXTERNAL_VALIDATION.md) — Independent validation against unmodified upstream `OpenZeppelin/stellar-contracts`
+- [docs/EVIDENCE.md](docs/EVIDENCE.md) — Exact reviewed commit, successful CI run, and `sepcheck41-verification-reports` reproduction
+- [docs/EXTERNAL_VALIDATION.md](docs/EXTERNAL_VALIDATION.md) — OpenZeppelin WASM inspection and a separately provisioned pausable-token experiment
 - [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) — Explicit scope boundaries
 - [docs/REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) — Clean-checkout reproduction steps
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Contributor workflow and open engineering runway
