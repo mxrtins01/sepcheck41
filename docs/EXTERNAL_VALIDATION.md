@@ -102,3 +102,20 @@ printf '%s  %s\n' "$PAUSABLE_SHA" "$PAUSABLE_WASM" | sha256sum -c - &&
 ```
 
 The checksum must match before execution. Expect exit `0` and `true` from the JSON assertion. The pinned pausable artifact was rebuilt and the stateful replay was repeated locally on 2026-12-07. This is an independent implementation sample, with no external adoption or hosted execution attached to it.
+
+## Live Stellar Testnet SAC read-only check
+
+To verify SEP-41 metadata reads (`decimals`, `symbol`, `name`) against live deployed Stellar Asset Contracts on Stellar Testnet (Protocol 30) without submitting transactions or supplying private keys, run:
+
+```bash
+bash scripts/verify-testnet-sac.sh
+```
+
+Observed on `2026-12-08` against Stellar Testnet (`protocolVersion: 30`, ledger `6143298`, Stellar CLI `28.1.0`, `--send=no`):
+
+| Contract | Contract ID | `decimals` | `symbol` | `name` |
+| --- | --- | ---: | --- | --- |
+| Testnet USDC SAC | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` | `7` | `"USDC"` | `"USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"` |
+| Testnet Native XLM SAC | `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC` | `7` | `"native"` | `"native"` |
+
+This check verifies read-only SEP-41 metadata surface on live Testnet SAC instances; stateful mutations and authorization enforcement remain covered by the deterministic local Soroban host suites.
