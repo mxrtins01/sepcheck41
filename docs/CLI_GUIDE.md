@@ -6,6 +6,8 @@
 
 ## Commands
 
+- [SAC vs. Custom SEP-41 Parity Guide](SAC_PARITY_GUIDE.md)
+
 ### 1. `sepcheck41 verify` — Flagship Verification Experiment
 
 Runs the host assertions below. Use `bash scripts/verify-all.sh` to also run formatting, Clippy, the Rust tests, the reference WASM build, SARIF export and the defective parity exit check. [Artifact reproduction](EVIDENCE.md#reproduce-the-evidence)
