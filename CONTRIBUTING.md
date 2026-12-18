@@ -9,7 +9,7 @@ bash scripts/run-host-conformance.sh
 bash scripts/verify-all.sh ./target/evidence
 ```
 
-The scripts run Rust tests in a temporary source copy to isolate SDK snapshots. Use the full verification for changes to the fixture, CLI, reports or assertions. It builds the actual WASM and retains the checked outputs in the optional argument directory. The [CLI and Rust guide](docs/CLI_GUIDE.md) shows how stateful setup differs from inspection.
+The scripts run Rust tests in a temporary source copy to isolate SDK snapshots. Use the full verification for changes to the fixture, CLI, reports or assertions. It builds the actual WASM and retains the checked outputs in the optional argument directory. The [CLI and Rust guide](docs/CLI_GUIDE.md) shows how stateful setup differs from inspection. Script reference: [docs/SCRIPTS.md](docs/SCRIPTS.md) lists what each script does, its prerequisites and exit codes.
 
 Map changed checks to the relevant SEP-41 clause or label them as harness-specific. For a changed assertion, include a working control and a regression that fails for the intended reason. Use targeted authorization in the authorization suite. Preserve the distinction between a setup error, a measured invariant violation and an incomplete result.
 
