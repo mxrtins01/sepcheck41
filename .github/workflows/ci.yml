@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1.120.0
 
       - name: Shellcheck scripts
         run: shellcheck scripts/*.sh
@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain with wasm32v1-none target
-        uses: dtolnay/rust-toolchain@1.95.0
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: rustfmt, clippy
           targets: wasm32v1-none
