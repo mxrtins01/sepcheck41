@@ -118,6 +118,19 @@ impl WasmInspectionReport {
             .collect()
     }
 
+    pub fn passed_probes(&self) -> Vec<&LiveReadProbeResult> {
+        self.live_read_probes
+            .iter()
+            .filter(|probe| probe.passed)
+            .collect()
+    }
+
+    pub fn probe(&self, name: &str) -> Option<&LiveReadProbeResult> {
+        self.live_read_probes
+            .iter()
+            .find(|probe| probe.probe == name)
+    }
+
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
@@ -1054,6 +1067,33 @@ mod tests {
         assert_eq!(failed[0].probe, "balance");
         assert_eq!(failed[1].probe, "symbol");
         assert!(failed.iter().all(|probe| !probe.passed));
+    }
+
+    #[test]
+    fn passed_probes_and_probe_lookup_cover_empty_passing_and_mixed() {
+        let mut report = inspect_external_wasm_bytes("empty.wasm", &[]);
+        assert!(report.passed_probes().is_empty());
+        assert_eq!(report.probe("decimals"), None);
+
+        report.live_read_probes = vec![probe("decimals", true), probe("name", true)];
+        let passed = report.passed_probes();
+        assert_eq!(passed.len(), 2);
+        assert_eq!(passed[0].probe, "decimals");
+        assert_eq!(passed[1].probe, "name");
+        assert_eq!(report.probe("decimals").map(|p| p.passed), Some(true));
+        assert_eq!(report.probe("missing"), None);
+
+        report.live_read_probes = vec![
+            probe("decimals", true),
+            probe("balance", false),
+            probe("name", true),
+        ];
+        let passed = report.passed_probes();
+        assert_eq!(passed.len(), 2);
+        assert_eq!(passed[0].probe, "decimals");
+        assert_eq!(passed[1].probe, "name");
+        assert!(passed.iter().all(|p| p.passed));
+        assert_eq!(report.probe("balance").map(|p| p.passed), Some(false));
     }
 
     #[test]
