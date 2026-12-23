@@ -1749,6 +1749,25 @@ mod tests {
     }
 
     #[test]
+    fn read_amount_accepts_nonnegative_values_and_names_the_method_in_errors() {
+        use soroban_sdk::{Error, InvokeError};
+        for amount in [0, 1, 1_000, i128::MAX] {
+            assert_eq!(read_amount("balance", Ok(Ok(amount))), Ok(amount));
+        }
+
+        for (method, result) in [
+            ("balance(owner)", Ok(Ok(-1))),
+            ("balance(recipient)", Ok(Ok(i128::MIN))),
+            ("allowance", Ok(Err(Error::from_contract_error(1)))),
+            ("setup balance", Err(Ok(Error::from_contract_error(2)))),
+            ("setup allowance", Err(Err(InvokeError::Abort))),
+        ] {
+            let expected = format!("{method} did not return a nonnegative amount: {result:?}");
+            assert_eq!(read_amount(method, result), Err(expected));
+        }
+    }
+
+    #[test]
     fn all_passed_rejects_manually_tampered_passing_verdict() {
         let mut report = HostConformanceReport::from_checks(
             "test",
