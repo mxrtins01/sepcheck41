@@ -1811,6 +1811,51 @@ mod tests {
     }
 
     #[test]
+    fn failed_checks_returns_every_non_passing_status_in_order() {
+        let empty = HostConformanceReport::from_checks("empty", "test", vec![], 0);
+        assert!(empty.failed_checks().is_empty());
+
+        let passing = HostConformanceReport::from_checks(
+            "all",
+            "test",
+            vec![
+                HostCheckOutcome::pass("a", "test", "ok"),
+                HostCheckOutcome::pass("b", "test", "ok"),
+            ],
+            0,
+        );
+        assert!(passing.failed_checks().is_empty());
+
+        let mixed = HostConformanceReport::from_checks(
+            "mixed",
+            "test",
+            vec![
+                HostCheckOutcome::pass("pass-first", "test", "ok"),
+                HostCheckOutcome::fail("fail", "test", "bad"),
+                HostCheckOutcome::unsupported("unsupported", "test", "not supported"),
+                HostCheckOutcome::pass("pass-middle", "test", "ok"),
+                HostCheckOutcome::inconclusive("inconclusive", "test", "ambiguous"),
+                HostCheckOutcome::execution_error("execution-error", "test", "crashed"),
+            ],
+            0,
+        );
+        let failed: Vec<_> = mixed
+            .failed_checks()
+            .into_iter()
+            .map(|check| (check.requirement_id.as_str(), check.status))
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                ("fail", CheckStatus::Fail),
+                ("unsupported", CheckStatus::Unsupported),
+                ("inconclusive", CheckStatus::Inconclusive),
+                ("execution-error", CheckStatus::ExecutionError),
+            ]
+        );
+    }
+
+    #[test]
     fn report_count_and_summary_helpers_cover_empty_mixed_and_passing() {
         let empty = HostConformanceReport::from_checks("empty", "test", vec![], 0);
         assert_eq!(empty.passed_count(), 0);
