@@ -37,6 +37,16 @@ impl ParityExecutionOutcome {
     pub fn is_rejected(&self) -> bool {
         matches!(self, Self::Rejected(_))
     }
+
+    /// Returns true when the execution outcome is missing.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing)
+    }
+
+    /// Returns true when the execution encountered an error.
+    pub fn is_execution_error(&self) -> bool {
+        matches!(self, Self::ExecutionError(_))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +204,22 @@ impl SacParityMatrix {
         self.entries.iter().filter(|e| e.diverged).count()
     }
 
+
+    /// Returns the first parity entry matching the given scenario name.
+    pub fn scenario(&self, name: &str) -> Option<&SacParityEntry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.scenario == name)
+    }
+
+    /// Returns the number of unexpected parity failures.
+    ///
+    /// Includes unexpected divergences, incomplete results,
+    /// and execution errors.
+    pub fn unexpected_failure_count(&self) -> usize {
+        self.unexpected_failures().len()
+    }
+    
     pub fn unexpected_failures(&self) -> Vec<&SacParityEntry> {
         self.entries
             .iter()
@@ -989,5 +1015,158 @@ mod tests {
         assert!(execution_error.custom_token_succeeded);
         assert!(execution_error.diverged);
         assert_eq!(execution_error.status, ParityStatus::ExecutionError);
+    }
+
+        #[test]
+    fn parity_execution_outcome_helpers_cover_all_variants() {
+        let cases = [
+            (
+                ParityExecutionOutcome::Succeeded,
+                true,
+                false,
+                false,
+                false,
+            ),
+            (
+                ParityExecutionOutcome::Rejected("rejected".to_string()),
+                false,
+                true,
+                false,
+                false,
+            ),
+            (
+                ParityExecutionOutcome::ExpiredAllowanceSpent {
+                    expiration_ledger: 100,
+                    spend_ledger: 101,
+                    reported_allowance: 0,
+                    amount: 50,
+                    sender_before: 100,
+                    sender_after: 50,
+                    recipient_before: 0,
+                    recipient_after: 50,
+                },
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                ParityExecutionOutcome::Missing,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                ParityExecutionOutcome::ExecutionError(
+                    "host execution failed".to_string(),
+                ),
+                false,
+                false,
+                false,
+                true,
+            ),
+        ];
+
+        for (outcome, succeeded, rejected, missing, execution_error) in cases {
+            assert_eq!(outcome.is_succeeded(), succeeded);
+            assert_eq!(outcome.is_rejected(), rejected);
+            assert_eq!(outcome.is_missing(), missing);
+            assert_eq!(outcome.is_execution_error(), execution_error);
+        }
+    }
+
+    #[test]
+    fn parity_matrix_scenario_lookup_handles_empty_and_populated_matrices() {
+        let empty = SacParityMatrix {
+            custom_target: "ReferenceSep41Token".to_string(),
+            entries: vec![],
+        };
+
+        assert!(empty.scenario("standard_transfer").is_none());
+
+        let entry = SacParityEntry::evaluate(
+            "standard_transfer",
+            ParityExecutionOutcome::Succeeded,
+            ParityExecutionOutcome::Succeeded,
+            ParityExpectation::MustMatchBothSucceed,
+            "Both implementations completed successfully",
+        );
+
+        let matrix = SacParityMatrix {
+            custom_target: "ReferenceSep41Token".to_string(),
+            entries: vec![entry],
+        };
+
+        let found = matrix.scenario("standard_transfer");
+
+        assert!(found.is_some());
+
+        let found = found.unwrap();
+
+        assert_eq!(found.scenario, "standard_transfer");
+        assert_eq!(found.status, ParityStatus::Match);
+
+        assert!(matrix.scenario("unknown_scenario").is_none());
+    }
+
+    #[test]
+    fn unexpected_failure_count_handles_empty_and_populated_matrices() {
+        let empty = SacParityMatrix {
+            custom_target: "ReferenceSep41Token".to_string(),
+            entries: vec![],
+        };
+
+        assert_eq!(empty.unexpected_failure_count(), 0);
+
+        let matrix = SacParityMatrix {
+            custom_target: "ReferenceSep41Token".to_string(),
+            entries: vec![
+                SacParityEntry::evaluate(
+                    "matching",
+                    ParityExecutionOutcome::Succeeded,
+                    ParityExecutionOutcome::Succeeded,
+                    ParityExpectation::MustMatchBothSucceed,
+                    "Both succeeded",
+                ),
+                SacParityEntry::evaluate(
+                    "expected-divergence",
+                    ParityExecutionOutcome::Rejected("rejected".to_string()),
+                    ParityExecutionOutcome::Succeeded,
+                    ParityExpectation::ExpectedSacRejectsCustomSucceeds,
+                    "Expected protocol divergence",
+                ),
+                SacParityEntry::evaluate(
+                    "unexpected-divergence",
+                    ParityExecutionOutcome::Succeeded,
+                    ParityExecutionOutcome::Rejected("rejected".to_string()),
+                    ParityExpectation::MustMatchBothSucceed,
+                    "Unexpected divergence",
+                ),
+                SacParityEntry::evaluate(
+                    "missing",
+                    ParityExecutionOutcome::Missing,
+                    ParityExecutionOutcome::Succeeded,
+                    ParityExpectation::MustMatchBothSucceed,
+                    "Missing outcome",
+                ),
+                SacParityEntry::evaluate(
+                    "execution-error",
+                    ParityExecutionOutcome::ExecutionError(
+                        "host execution failed".to_string(),
+                    ),
+                    ParityExecutionOutcome::Succeeded,
+                    ParityExpectation::MustMatchBothSucceed,
+                    "Execution error",
+                ),
+            ],
+        };
+
+        assert_eq!(matrix.unexpected_failure_count(), 3);
+
+        assert_eq!(
+            matrix.unexpected_failure_count(),
+            matrix.unexpected_failures().len()
+        );
     }
 }
