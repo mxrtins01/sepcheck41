@@ -523,6 +523,115 @@ fn validate_single_address_amount_event(
 }
 
 #[cfg(test)]
+#[test]
+fn approve_vec_rejects_invalid_payload_lengths() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let spender = Address::generate(&env);
+
+    let symbol = |name: &str| {
+        ScVal::Symbol(ScSymbol(name.try_into().unwrap()))
+    };
+
+    let approve_event = |values: Vec<ScVal>| {
+        ContractEvent {
+            type_: ContractEventType::Contract,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![
+                    symbol("approve"),
+                    address_to_scval(&env, &owner),
+                    address_to_scval(&env, &spender),
+                ]
+                .try_into()
+                .unwrap(),
+                data: ScVal::Vec(Some(values.try_into().unwrap())),
+            }),
+            ..Default::default()
+        }
+    };
+
+    let invalid_payloads = vec![
+        vec![ScVal::I128(Int128Parts { hi: 0, lo: 42 })],
+        vec![
+            ScVal::I128(Int128Parts { hi: 0, lo: 42 }),
+            ScVal::U32(150),
+            ScVal::Void,
+        ],
+    ];
+
+    for payload in invalid_payloads {
+        let event = approve_event(payload);
+
+        let result = validate_approve_event(
+            &env,
+            &[event],
+            &owner,
+            &spender,
+            42,
+            150,
+        );
+
+        assert!(
+            matches!(result, Err(EventError::Invalid(_))),
+            "approve Vec with an invalid length must return EventError::Invalid"
+        );
+    }
+}
+
+#[test]
+fn approve_vec_rejects_invalid_payload_lengths() {
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let spender = Address::generate(&env);
+
+    let symbol = |name: &str| {
+        ScVal::Symbol(ScSymbol(name.try_into().unwrap()))
+    };
+
+    let approve_event = |values: Vec<ScVal>| {
+        ContractEvent {
+            type_: ContractEventType::Contract,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics: vec![
+                    symbol("approve"),
+                    address_to_scval(&env, &owner),
+                    address_to_scval(&env, &spender),
+                ]
+                .try_into()
+                .unwrap(),
+                data: ScVal::Vec(Some(values.try_into().unwrap())),
+            }),
+            ..Default::default()
+        }
+    };
+
+    let invalid_payloads = vec![
+        vec![ScVal::I128(Int128Parts { hi: 0, lo: 42 })],
+        vec![
+            ScVal::I128(Int128Parts { hi: 0, lo: 42 }),
+            ScVal::U32(150),
+            ScVal::Void,
+        ],
+    ];
+
+    for payload in invalid_payloads {
+        let event = approve_event(payload);
+
+        let result = validate_approve_event(
+            &env,
+            &[event],
+            &owner,
+            &spender,
+            42,
+            150,
+        );
+
+        assert!(
+            matches!(result, Err(EventError::Invalid(_))),
+            "approve Vec with an invalid length must return EventError::Invalid"
+        );
+    }
+}
 mod tests {
     use super::*;
     use soroban_sdk::{
