@@ -1615,12 +1615,22 @@ mod tests {
     fn rejects_unrelated_errors_as_auth_evidence() {
         use soroban_sdk::{
             xdr::{ScErrorCode, ScErrorType},
-            Error,
+            ConversionError, Error, InvokeError,
         };
         assert!(is_auth_rejection(Err(Ok(Error::from_type_and_code(
             ScErrorType::Auth,
             ScErrorCode::InvalidAction
         )))));
+        assert!(is_auth_rejection(Err(Ok(Error::from_type_and_code(
+            ScErrorType::Context,
+            ScErrorCode::InvalidAction
+        )))));
+        assert!(!is_auth_rejection(Err(Ok(Error::from_type_and_code(
+            ScErrorType::Context,
+            ScErrorCode::InternalError
+        )))));
+        assert!(!is_auth_rejection(Ok(Err(ConversionError))));
+        assert!(!is_auth_rejection(Err(Err(InvokeError::Abort))));
         assert!(!is_auth_rejection(Err(Ok(Error::from_contract_error(9)))));
         assert!(!is_auth_rejection(Ok(Ok(()))));
     }
