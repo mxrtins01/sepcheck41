@@ -1612,6 +1612,39 @@ mod tests {
     }
 
     #[test]
+    fn event_error_maps_every_variant_and_preserves_fields() {
+        use crate::sep41_events::EventError;
+        for (error, status, detail) in [
+            (
+                EventError::Invalid("wrong amount".into()),
+                CheckStatus::Fail,
+                "wrong amount",
+            ),
+            (
+                EventError::Unsupported("map payload".into()),
+                CheckStatus::Unsupported,
+                "unsupported event data: map payload",
+            ),
+            (
+                EventError::Inconclusive("two transfer events".into()),
+                CheckStatus::Inconclusive,
+                "ambiguous event evidence: two transfer events",
+            ),
+        ] {
+            assert_eq!(
+                HostCheckOutcome::event_error("SEP41-EVENT", "SEP-41#transfer", error),
+                HostCheckOutcome {
+                    requirement_id: "SEP41-EVENT".into(),
+                    spec_ref: "SEP-41#transfer".into(),
+                    status,
+                    passed: false,
+                    detail: detail.into(),
+                }
+            );
+        }
+    }
+
+    #[test]
     fn rejects_unrelated_errors_as_auth_evidence() {
         use soroban_sdk::{
             xdr::{ScErrorCode, ScErrorType},
