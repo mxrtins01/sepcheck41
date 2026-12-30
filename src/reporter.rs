@@ -1,15 +1,29 @@
 use serde::{Deserialize, Serialize};
 
+/// Summary of one token's SEP-41 conformance test run.
+///
+/// Counts how many checks ran, passed and failed, and the resulting
+/// conformance rate. Render it with [`TokenScorecard::to_csv`] or
+/// [`TokenScorecard::to_badge_markdown`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenScorecard {
+    /// Symbol of the token that was checked, for example `USDC`.
     pub token_symbol: String,
+    /// Total number of conformance checks that ran.
     pub total_tests: usize,
+    /// Number of checks that passed.
     pub passed_tests: usize,
+    /// Number of checks that failed.
     pub failed_tests: usize,
+    /// Passed checks as a percentage of the total, from 0.0 to 100.0.
+    /// It is 0.0 when no checks ran.
     pub conformance_rate_pct: f64,
 }
 
 impl TokenScorecard {
+    /// Creates a scorecard and computes `conformance_rate_pct` as
+    /// `passed / total * 100`. The rate is 0.0 when `total` is 0,
+    /// so an empty run never divides by zero.
     pub fn new(
         token_symbol: impl Into<String>,
         total: usize,
@@ -34,6 +48,9 @@ impl TokenScorecard {
         serde_json::to_string_pretty(self)
     }
 
+    /// Renders the scorecard as CSV: a header row
+    /// (`symbol,total,passed,failed,conformance_rate_pct`) and one
+    /// data row, with the rate shown to two decimal places.
     pub fn to_csv(&self) -> String {
         format!(
             "symbol,total,passed,failed,conformance_rate_pct\n{},{},{},{},{:.2}\n",
@@ -45,6 +62,9 @@ impl TokenScorecard {
         )
     }
 
+    /// Renders a shields.io badge in Markdown, linking to SEP-41.
+    /// The badge reads `passing` (bright green) when no check failed,
+    /// and `failing` (red) otherwise.
     pub fn to_badge_markdown(&self) -> String {
         let status = if self.failed_tests == 0 {
             "passing"
